@@ -11,6 +11,7 @@ from livewell.lens.affine import AffineModel
 from livewell.probes.array import SensorArray
 from livewell.reef.plant import Plant
 from livewell.sounding.mhe import MovingHorizonEstimator
+from livewell.survey.tracking import tracking_error
 
 Array = npt.NDArray[np.float64]
 
@@ -60,21 +61,34 @@ class ClosedLoop:
         self.target_output = plant.output_matrix @ self.target_state
 
     def _track_error(self, outputs: Array) -> float:
-        ref = self.target_output
-        denom = float(np.linalg.norm(ref)) + 1.0e-9
-        errs = np.linalg.norm(outputs - ref, axis=1) / denom
-        return float(np.mean(errs) * 100.0)
+        ref = self._sensor_coordinates(self.target_output)
+        return tracking_error(outputs, np.broadcast_to(ref, outputs.shape))
+
+    @staticmethod
+    def _sensor_coordinates(outputs: Array) -> Array:
+        # The model's fifth coordinate is -hypoxia, not physical oxygen.
+        # Use a unit-baseline surrogate for simulation; it is not calibration.
+        result = outputs.copy()
+        result[..., 4] += 1.0
+        return result
 
     def run_open(self, resistance: float, gen: np.random.Generator, steps: int) -> Array:
         schedule = np.tile(np.array([0.5, 0.55, 0.2]), (steps, 1))
         _, outputs = self.plant.rollout(schedule, resistance, gen)
-        return outputs[1:]
+        return np.array([
+            self.sensors.to_state_units(self.sensors.measure(
+                self._sensor_coordinates(output), gen, k * self.plant.dt / 24.0
+            ))
+            for k, output in enumerate(outputs[1:])
+        ])
 
     def run_closed(self, resistance: float, gen: np.random.Generator, steps: int) -> tuple[Array, bool]:
         he = self.spec.horizon.estimation
         x = self.plant.initial_state()
         clean0 = self.plant.output_matrix @ x
-        meas_hist = [self.sensors.to_state_units(self.sensors.measure(clean0, gen))]
+        initial = self.sensors.to_state_units(self.sensors.measure(self._sensor_coordinates(clean0), gen))
+        initial[4] -= 1.0
+        meas_hist = [initial]
         u_hist: list[Array] = []
         z_prior = self.model.lift(x)
         outputs = np.empty((steps, self.plant.spec.n_output), dtype=np.float64)
@@ -107,9 +121,14 @@ class ClosedLoop:
             x = np.clip(x, 0.0, 1.5)
             clean = self.plant.output_matrix @ x
             day_fraction = (k * self.plant.dt) / 24.0
-            meas_hist.append(self.sensors.to_state_units(self.sensors.measure(clean, gen, day_fraction)))
+            measured = self.sensors.to_state_units(
+                self.sensors.measure(self._sensor_coordinates(clean), gen, day_fraction)
+            )
+            observer_measurement = measured.copy()
+            observer_measurement[4] -= 1.0
+            meas_hist.append(observer_measurement)
             u_hist.append(u)
-            outputs[k] = clean
+            outputs[k] = measured
         return outputs, feasible
 
     def evaluate(self, resistance: float, seed: int, steps: int | None = None) -> LoopReport:

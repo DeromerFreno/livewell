@@ -13,8 +13,9 @@ de-identified, access-controlled records file that is supplied at run time
 (`python -m livewell.panel correlate --records PATH`, or `cohort.records` in the
 experiment configuration); nothing is downloaded and no cohort is produced in
 process. The loader layout is documented in `livewell/hatchery/cohort.py`, and
-the values computed from the records are the study estimates reported in the
-manuscript.
+the records must contain one de-identified patient_id per pair for the
+patient-cluster bootstrap. The validity of any estimates depends on the
+provenance and completeness of the records supplied by the investigator.
 
 The only externally hosted resources are the reference pages for the three
 commercial hepatocellular-carcinoma cell lines named in the device

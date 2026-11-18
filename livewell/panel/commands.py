@@ -98,6 +98,7 @@ class CorrelateCommand(Command):
             flag=False,
             default=None,
         ),
+        option("seed", None, "Patient bootstrap random seed", flag=False, default="0"),
     ]
 
     def handle(self) -> int:
@@ -116,7 +117,9 @@ class CorrelateCommand(Command):
                 "and is not distributed with this repository."
             )
             return 1
-        report = assemble(load_cohort(path))
+        report = assemble(
+            load_cohort(path), bootstrap_draws=spec.cohort.bootstrap, seed=int(str(self.option("seed")))
+        )
         self.line(json.dumps(report.as_dict(), indent=2, sort_keys=True))
         return 0
 

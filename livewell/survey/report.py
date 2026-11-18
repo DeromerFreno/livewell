@@ -5,9 +5,9 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from livewell.hatchery.cohort import Cohort
-from livewell.survey.inference import mcnemar
+from livewell.survey.inference import cluster_bootstrap_indices, mcnemar
 from livewell.survey.leadtime import summarize_lead_time
-from livewell.survey.metrics import balanced_accuracy, cohen_kappa, delong_test
+from livewell.survey.metrics import auroc, balanced_accuracy, cohen_kappa, delong_test
 from livewell.survey.survival import cox_ph, log_rank
 
 
@@ -32,13 +32,33 @@ class ClinicalReport:
     lead_time_mean: float
     lead_time_ci_low: float
     lead_time_ci_high: float
+    dynamics_auroc_ci_low: float
+    dynamics_auroc_ci_high: float
+    endpoint_auroc_ci_low: float
+    endpoint_auroc_ci_high: float
+    dynamics_kappa_ci_low: float
+    dynamics_kappa_ci_high: float
+    endpoint_kappa_ci_low: float
+    endpoint_kappa_ci_high: float
+    dynamics_concordance: float
+    endpoint_concordance: float
+    dynamics_concordance_ci_low: float
+    dynamics_concordance_ci_high: float
+    endpoint_concordance_ci_low: float
+    endpoint_concordance_ci_high: float
+    bootstrap_draws: int
+    bootstrap_valid_auroc: int
+    bootstrap_valid_dynamics_kappa: int
+    bootstrap_valid_endpoint_kappa: int
 
     def as_dict(self) -> dict[str, float]:
         return {k: float(v) for k, v in asdict(self).items()}
 
 
-def assemble(cohort: Cohort) -> ClinicalReport:
+def assemble(cohort: Cohort, bootstrap_draws: int = 2000, seed: int = 0) -> ClinicalReport:
     label = cohort.label
+    if np.unique(label).size != 2:
+        raise ValueError("clinical analysis requires both response classes")
     dyn_auc, end_auc, delong_p = delong_test(cohort.dynamics_score, cohort.endpoint_score, label)
     dyn_kappa = cohen_kappa(cohort.dynamics_call, label)
     end_kappa = cohen_kappa(cohort.endpoint_call, label)
@@ -53,6 +73,10 @@ def assemble(cohort: Cohort) -> ClinicalReport:
     c = int(np.sum(discord & (cohort.endpoint_call == label)))
     mc_p, mc_or = mcnemar(b, c)
     lead = summarize_lead_time(cohort.lead_times)
+    intervals, counts = pair_cluster_intervals(
+        label, cohort.dynamics_score, cohort.endpoint_score, cohort.dynamics_call,
+        cohort.endpoint_call, cohort.patient_id, bootstrap_draws, seed,
+    )
     return ClinicalReport(
         dynamics_auroc=dyn_auc,
         endpoint_auroc=end_auc,
@@ -73,4 +97,52 @@ def assemble(cohort: Cohort) -> ClinicalReport:
         lead_time_mean=lead.mean,
         lead_time_ci_low=lead.ci_low,
         lead_time_ci_high=lead.ci_high,
+        dynamics_auroc_ci_low=float(intervals[0][0]),
+        dynamics_auroc_ci_high=float(intervals[0][1]),
+        endpoint_auroc_ci_low=float(intervals[1][0]),
+        endpoint_auroc_ci_high=float(intervals[1][1]),
+        dynamics_kappa_ci_low=float(intervals[2][0]),
+        dynamics_kappa_ci_high=float(intervals[2][1]),
+        endpoint_kappa_ci_low=float(intervals[3][0]),
+        endpoint_kappa_ci_high=float(intervals[3][1]),
+        dynamics_concordance=float(np.mean(cohort.dynamics_call == label)),
+        endpoint_concordance=float(np.mean(cohort.endpoint_call == label)),
+        dynamics_concordance_ci_low=float(intervals[4][0]),
+        dynamics_concordance_ci_high=float(intervals[4][1]),
+        endpoint_concordance_ci_low=float(intervals[5][0]),
+        endpoint_concordance_ci_high=float(intervals[5][1]),
+        bootstrap_draws=bootstrap_draws,
+        bootstrap_valid_auroc=counts[0],
+        bootstrap_valid_dynamics_kappa=counts[2],
+        bootstrap_valid_endpoint_kappa=counts[3],
     )
+
+
+def pair_cluster_intervals(
+    label: np.ndarray, dynamics_score: np.ndarray, endpoint_score: np.ndarray,
+    dynamics_call: np.ndarray, endpoint_call: np.ndarray, patient_id: np.ndarray,
+    draws: int = 2000, seed: int = 0,
+) -> tuple[list[np.ndarray], list[int]]:
+    """Patient-cluster percentile intervals for pair-level discrimination and agreement."""
+    if np.unique(label).size != 2 or not np.all(np.isin(label, [0, 1])):
+        raise ValueError("clinical analysis requires both binary response classes")
+    if any(len(x) != len(label) for x in
+           (dynamics_score, endpoint_score, dynamics_call, endpoint_call, patient_id)):
+        raise ValueError("pair-level columns must have the same length")
+    values: list[list[float]] = [[] for _ in range(6)]
+    for idx in cluster_bootstrap_indices(patient_id, draws, seed):
+        y = label[idx]
+        dc, ec = dynamics_call[idx], endpoint_call[idx]
+        if np.unique(y).size == 2:
+            values[0].append(auroc(dynamics_score[idx], y))
+            values[1].append(auroc(endpoint_score[idx], y))
+        # Kappa is undefined when both observed and predicted labels are constant and equal.
+        for dest, call in ((2, dc), (3, ec)):
+            if not (np.unique(y).size == 1 and np.all(call == y[0])):
+                values[dest].append(cohen_kappa(call, y))
+        values[4].append(float(np.mean(dc == y)))
+        values[5].append(float(np.mean(ec == y)))
+    if any(not v for v in values):
+        raise ValueError("no valid patient bootstrap replicates for at least one statistic")
+    intervals = [np.quantile(v, [0.025, 0.975]) for v in values]
+    return intervals, [len(v) for v in values]

@@ -37,6 +37,22 @@ def bootstrap_ci(
     return lo, hi
 
 
+def cluster_bootstrap_indices(
+    patient_id: npt.NDArray[np.str_], draws: int, seed: int
+) -> list[npt.NDArray[np.int_]]:
+    """Draw patients with replacement, retaining all pairs and repeated draws."""
+    ids = np.asarray(patient_id)
+    if ids.ndim != 1 or ids.size == 0 or draws < 1:
+        raise ValueError("patient_id must be a nonempty vector and draws must be positive")
+    _, inverse = np.unique(ids, return_inverse=True)
+    groups = [np.flatnonzero(inverse == i) for i in range(int(inverse.max()) + 1)]
+    gen = np.random.default_rng(seed)
+    return [
+        np.concatenate([groups[i] for i in gen.integers(0, len(groups), len(groups))])
+        for _ in range(draws)
+    ]
+
+
 def holm(pvalues: Array) -> Array:
     order = np.argsort(pvalues)
     m = pvalues.size
