@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from livewell.gear.anchor import resolve_device, set_seed
 from livewell.gear.harbor import init_distributed, is_primary, shutdown_distributed
 from livewell.gear.logbook import atomic_save, get_logger
 from livewell.gear.schema import ExperimentSpec
-from livewell.lens.identify import koopman_loss
+from livewell.lens.identify import koopman_loss, ridge_identify
 from livewell.lens.observables import KoopmanModel
 from livewell.reef.plant import Plant
 
@@ -87,24 +88,37 @@ def run_cycle(spec: ExperimentSpec, workdir: Path, step_budget: int | None = Non
             if is_primary(rank) and step % spec.train.log_every == 0:
                 _LOG.info("step %d loss %.6f", step, losses[-1])
             if is_primary(rank) and step % spec.train.ckpt_every == 0:
-                _save(model, spec, step, ckpt_path)
+                _save(model, spec, step, ckpt_path, x, u, x_next)
             if step_budget is not None and step >= step_budget:
                 break
         if step_budget is not None and step >= step_budget:
             break
     if is_primary(rank):
-        _save(model, spec, step, ckpt_path)
+        _save(model, spec, step, ckpt_path, x, u, x_next)
     shutdown_distributed()
     return CycleRecord(steps=step, losses=losses, checkpoint=str(ckpt_path))
 
 
-def _save(model: KoopmanModel, spec: ExperimentSpec, step: int, path: Path) -> None:
+def _save(
+    model: KoopmanModel, spec: ExperimentSpec, step: int, path: Path,
+    x: Tensor, u: Tensor, x_next: Tensor,
+) -> None:
+    # Fit A and B after learning the dictionary; do not alter the optimizer's model.
+    fitted = deepcopy(model).cpu().eval()
+    a, b = ridge_identify(fitted, x, u, x_next, spec.lift.ridge)
+    with torch.no_grad():
+        fitted.transition.copy_(a)
+        fitted.control.copy_(b)
     atomic_save(
         {
-            "state": model.state_dict(),
+            "state": fitted.state_dict(),
             "step": step,
             "seed": spec.train.seed,
             "experiment": spec.name,
+            "identification": "ridge",
+            "ridge": spec.lift.ridge,
+            "lift_spec": spec.lift.model_dump(),
+            "plant_spec": spec.plant.model_dump(),
         },
         path,
     )

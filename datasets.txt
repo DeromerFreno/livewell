@@ -3,8 +3,7 @@ RESOURCE INVENTORY
 
 This study uses no public machine-learning dataset. The matched clinical records
 that support the clinical-correlation analysis are de-identified and are held
-under the access terms of the governing ethics approval reported in the
-manuscript; they are not redistributed with this repository. The
+under applicable data-access terms; they are not redistributed with this repository. The
 clinical-correlation step reads your access-controlled copy of them; no other
 step needs them.
 
@@ -38,7 +37,7 @@ ACCESS NOTES
 Cell lines ship under the supplying repository material-transfer terms.
 
 The patient-derived-organoid specimens and the paired clinical course are
-de-identified and were never disclosed in identifiable form. They are held under
-the ethics approval reported in the manuscript and are not redistributable; none
+described in the manuscript as de-identified and subject to access conditions.
+They are not redistributed here; none
 of the software checks distributed here require them, and no cohort records are
 shipped with or produced by this repository.

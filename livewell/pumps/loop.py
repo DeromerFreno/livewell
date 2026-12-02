@@ -1,19 +1,35 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 import numpy.typing as npt
 
 from livewell.gear.schema import ExperimentSpec
 from livewell.keeper.mpc import SteeringCore
-from livewell.lens.affine import AffineModel
 from livewell.probes.array import SensorArray
 from livewell.reef.plant import Plant
 from livewell.sounding.mhe import MovingHorizonEstimator
 from livewell.survey.tracking import tracking_error
 
 Array = npt.NDArray[np.float64]
+
+
+class LiftedModel(Protocol):
+    @property
+    def transition(self) -> Array: ...
+
+    @property
+    def control(self) -> Array: ...
+
+    @property
+    def readout(self) -> Array: ...
+
+    @property
+    def select(self) -> Array: ...
+
+    def lift(self, x: Array) -> Array: ...
 
 
 @dataclass(frozen=True)
@@ -35,7 +51,7 @@ class ClosedLoop:
         spec: ExperimentSpec,
         plant: Plant,
         sensors: SensorArray,
-        model: AffineModel,
+        model: LiftedModel,
         ablations: frozenset[str] = frozenset(),
     ) -> None:
         self.spec = spec
@@ -53,7 +69,8 @@ class ClosedLoop:
             model.readout,
             model.select,
             spec.horizon,
-            sensors.noise_floor() / np.array([320.0, 410.0, 540.0, spec.probe.teer_baseline, 100.0]),
+            sensors.noise_floor() / np.array([320.0, 410.0, 540.0, spec.probe.teer_baseline, 2.0])
+            / np.sqrt(spec.probe.zone_count),
         )
         if "multimodal_fusion" in ablations:
             self.estimator.rv[[2, 3]] *= 1.0e6
@@ -95,8 +112,11 @@ class ClosedLoop:
         feasible = True
         prev_drug = 0.0
         for k in range(steps):
-            window_y = np.array(meas_hist[-(he + 1) :])
-            window_u = np.array(u_hist[-he:]) if u_hist else np.zeros((1, self.plant.spec.n_input))
+            window_y = np.array(meas_hist[-he:])
+            window_u = (
+                np.array(u_hist[-max(he - 1, 1):])
+                if u_hist else np.zeros((1, self.plant.spec.n_input))
+            )
             if "koopman_mhe" in self.ablations:
                 x_hat = self.model.select @ (self._readout_pinv @ window_y[-1])
             elif window_y.shape[0] < 2:

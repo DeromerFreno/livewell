@@ -59,10 +59,12 @@ class SteeringCore:
         q_vec = 2.0 * (self._gamma.T * q_diag) @ offset
         return p_mat, q_vec
 
-    def _constraints(self, z0: Array) -> tuple[Array, Array, Array]:
+    def _constraints(self, z0: Array, prev_drug: float = 0.0) -> tuple[Array, Array, Array]:
         dim = self.hc * self.n_input
         box = np.eye(dim)
         low, high = self.safety.input_box(self.hc)
+        low[2] = max(low[2], prev_drug - self.safety.spec.drug_ramp_cap)
+        high[2] = min(high[2], prev_drug + self.safety.spec.drug_ramp_cap)
         slew, slew_lo, slew_hi = self.safety.drug_slew(self.hc)
         teer_rows = self._gamma[self._teer_row :: self.n_output]
         teer_offset = (self._phi @ z0)[self._teer_row :: self.n_output]
@@ -75,7 +77,7 @@ class SteeringCore:
 
     def solve(self, z0: Array, target: Array, prev_drug: float = 0.0) -> Array:
         p_mat, q_vec = self._cost(z0, target)
-        a_mat, lower, upper = self._constraints(z0)
+        a_mat, lower, upper = self._constraints(z0, prev_drug)
         plan = solve_box_qp(p_mat, q_vec, a_mat, lower, upper)
         first = plan[: self.n_input].copy()
         return self.safety.enforce(first, prev_drug)

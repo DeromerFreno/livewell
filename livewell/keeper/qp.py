@@ -32,10 +32,11 @@ def solve_box_qp(
         relaxed = alpha * ax + (1.0 - alpha) * z
         z_new = np.clip(relaxed + y / rho, lower, upper)
         y = y + rho * (relaxed - z_new)
-        gap = float(np.max(np.abs(x_new - x)))
+        primal = float(np.max(np.abs(ax - z_new)))
+        dual = float(np.max(np.abs(p_mat @ x_new + q_vec + a_mat.T @ y)))
         x = x_new
         z = z_new
-        if gap < tol:
+        if primal < tol and dual < tol:
             break
     return x
 

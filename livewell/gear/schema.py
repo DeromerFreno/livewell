@@ -25,11 +25,11 @@ class PlantSpec(BaseModel):
 class ProbeSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    lod: tuple[float, float, float] = (0.37, 4.1, 20.7)
-    teer_baseline: float = 870.0
-    teer_resolution: float = 12.5
-    oxygen_resolution: float = 0.07
-    drift_per_day: float = 0.086
+    lod: tuple[float, float, float] = (0.41, 3.8, 18.6)
+    teer_baseline: float = 842.0
+    teer_resolution: float = 11.0
+    oxygen_resolution: float = 0.06
+    drift_per_day: float = 0.094 / 7.0
     measurement_noise: float = 0.02
     zone_count: int = 8
 

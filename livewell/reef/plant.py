@@ -45,7 +45,7 @@ class Plant:
         d_stf = s.stiffening_gain * drive * (1.0 - stiffness) - 0.04 * stiffness
         kill = s.drug_efficacy * drug * (1.0 - resistance)
         d_bar = -s.barrier_decay * (stiffness + 0.5 * kill) * barrier + 0.02 * (1.0 - barrier)
-        nxt = x + self.dt * np.array([d_hyp, d_sec, d_stf, d_bar], dtype=np.float64)
+        nxt = x + self.dt * np.array([d_hyp, d_sec, d_bar, d_stf], dtype=np.float64)
         return np.clip(nxt, 0.0, 1.5)
 
     def rollout(

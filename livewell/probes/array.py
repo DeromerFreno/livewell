@@ -17,7 +17,7 @@ class SensorArray:
         self._floor = self._channel_floor()
 
     def _channel_scale(self) -> Array:
-        return np.array([320.0, 410.0, 540.0, spec_teer(self.spec), 100.0], dtype=np.float64)
+        return np.array([320.0, 410.0, 540.0, spec_teer(self.spec), 2.0], dtype=np.float64)
 
     def _channel_floor(self) -> Array:
         lod = np.array(self.spec.lod, dtype=np.float64)
@@ -34,15 +34,16 @@ class SensorArray:
         drift_fraction: float = 0.0,
     ) -> Array:
         physical = clean * self._scale
-        drift = drift_fraction * self.spec.drift_per_day * self._scale
+        # Identical nominal response in each zone, with independent sensor noise.
+        # No spatial transport or per-channel drift rates are specified here.
+        retention = max(0.0, 1.0 - drift_fraction * self.spec.drift_per_day)
         noise = (
-            gen.normal(0.0, 1.0, physical.shape) * self.noise_floor()
+            gen.normal(0.0, 1.0, (self.spec.zone_count, self.n_output)) * self.noise_floor()
             if gen is not None
-            else np.zeros_like(physical)
+            else np.zeros((self.spec.zone_count, self.n_output), dtype=np.float64)
         )
-        measured = physical + drift + noise
-        measured = np.maximum(measured, self._floor)
-        return measured
+        measured = physical * retention + noise
+        return np.asarray(np.maximum(measured, self._floor).mean(axis=0), dtype=np.float64)
 
     def to_state_units(self, measured: Array) -> Array:
         return measured / self._scale

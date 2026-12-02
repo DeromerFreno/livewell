@@ -14,9 +14,10 @@ from livewell.gear.schema import ExperimentSpec
 from livewell.gear.settings import build_experiment
 from livewell.hatchery.cohort import load_cohort
 from livewell.lens.affine import fit_affine_koopman
+from livewell.lens.checkpoint import CheckpointModel
 from livewell.lens.observables import KoopmanModel
 from livewell.probes.array import SensorArray
-from livewell.pumps.loop import ClosedLoop
+from livewell.pumps.loop import ClosedLoop, LiftedModel
 from livewell.reef.plant import Plant
 from livewell.survey.report import assemble
 
@@ -63,15 +64,23 @@ class SteerCommand(Command):
         option("seed", None, "Random seed", flag=False, default="1"),
         option("steps", None, "Loop steps", flag=False, default="144"),
         option("resistance", None, "Phenotype resistance", flag=False, default="0.6"),
+        option("checkpoint", None, "Ridge-identified neural lift from cycle", flag=False, default=None),
     ]
 
     def handle(self) -> int:
         spec = _resolve(self)
         plant = Plant(spec.plant)
         sensors = SensorArray(spec.probe, spec.plant.n_output, spec.plant.dt_hours)
-        model = fit_affine_koopman(
-            plant, spec.safety, float(str(self.option("resistance"))), np.random.default_rng(0)
-        )
+        checkpoint = self.option("checkpoint")
+        model: LiftedModel
+        if checkpoint is not None:
+            model = CheckpointModel(spec, plant, Path(str(checkpoint)))
+            self.line("model=neural checkpoint; results are a simulation demonstration")
+        else:
+            model = fit_affine_koopman(
+                plant, spec.safety, float(str(self.option("resistance"))), np.random.default_rng(0)
+            )
+            self.line("model=affine demonstration (5 lifted coordinates); pass --checkpoint for neural lift")
         loop = ClosedLoop(spec, plant, sensors, model, ablations=frozenset(spec.ablate))
         report = loop.evaluate(
             resistance=float(str(self.option("resistance"))),

@@ -23,10 +23,10 @@ def physics_penalty(model: KoopmanModel, x: Tensor, u: Tensor) -> Tensor:
     delta = nxt - x
     hypoxia = x[:, 0]
     secretion = x[:, 1]
-    barrier = x[:, 3]
+    barrier = x[:, 2]
     early = torch.relu(-delta[:, 1] * (hypoxia - secretion))
-    late = torch.relu(delta[:, 2] * (0.45 - secretion))
-    guard = torch.relu(delta[:, 3] - 0.0) * (1.0 - barrier)
+    late = torch.relu(delta[:, 3] * (0.45 - secretion))
+    guard = torch.relu(delta[:, 2] - 0.0) * (1.0 - barrier)
     return early.mean() + late.mean() + guard.mean()
 
 
@@ -58,7 +58,7 @@ def ridge_identify(
         z = model.lift(x)
         z_next = model.lift(x_next)
         feat = torch.cat([z, u], dim=-1)
-        gram = feat.t() @ feat + ridge * torch.eye(feat.shape[-1])
+        gram = feat.t() @ feat + ridge * torch.eye(feat.shape[-1], device=feat.device, dtype=feat.dtype)
         rhs = feat.t() @ z_next
         solution = torch.linalg.solve(gram, rhs)
         n_obs = model.n_obs
