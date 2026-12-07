@@ -127,14 +127,14 @@ python -m livewell.panel correlate --config configs/experiment/main.yaml \
 The output contains discrimination and agreement estimates, donor-cluster
 percentile intervals, Cox and log-rank statistics, and pair-level DeLong and
 McNemar statistics. The latter two tests do not adjust for donor clustering.
-This working revision adds the paired AUROC difference to the earlier release
-described in the manuscript. Each of 2,000 default draws samples donors with
+The paired donor-bootstrap comparison was added after the release cited in
+the manuscript. For the AUROC difference, each of 2,000 default draws samples donors with
 replacement and retains all their labels and both scores. The interval uses the
 2.5th and 97.5th percentiles of valid paired differences. The two-sided test
 counts absolute null-centred differences at least as large as the absolute
-observed difference, with one added to the numerator and denominator. This
-tail convention is explicit here because the original bootstrap output and
-test convention are unavailable. The report includes valid draw counts.
+observed difference, with one added to the numerator and denominator.
+The report includes valid draw counts. The manuscript does not specify
+the original tail convention.
 The Cox model uses Breslow ties, the supplied index-therapy group as its sole
 covariate, and right censoring. Undefined statistics are serialized as null.
 

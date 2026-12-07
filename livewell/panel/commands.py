@@ -13,7 +13,7 @@ from livewell.cycling.ablation import ablation_sweep, evaluation_plant
 from livewell.cycling.trainer import run_cycle
 from livewell.gear.schema import ExperimentSpec
 from livewell.gear.settings import build_experiment
-from livewell.hatchery.cohort import load_cohort
+from livewell.hatchery.cohort import CohortRecordError, load_cohort
 from livewell.lens.affine import fit_affine_koopman
 from livewell.lens.checkpoint import CheckpointModel
 from livewell.lens.observables import KoopmanModel
@@ -141,14 +141,13 @@ class CorrelateCommand(Command):
             )
             return 1
         path = Path(str(configured))
-        if not path.is_file():
-            self.line_error(
-                f"simulated cohort records not found: {path}. "
-                "Records are not distributed with this repository."
-            )
+        try:
+            cohort = load_cohort(path)
+        except CohortRecordError as exc:
+            self.line_error(str(exc))
             return 1
         report = assemble(
-            load_cohort(path), bootstrap_draws=spec.cohort.bootstrap, seed=int(str(self.option("seed")))
+            cohort, bootstrap_draws=spec.cohort.bootstrap, seed=int(str(self.option("seed")))
         )
         self.line(json.dumps({"data_origin": "simulation", "metrics": report.as_dict()}, indent=2,
                              sort_keys=True, allow_nan=False))

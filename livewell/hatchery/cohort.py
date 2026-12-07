@@ -56,16 +56,16 @@ def load_cohort(path: Path) -> Cohort:
     """
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise CohortRecordError(f"{path}: cannot read cohort records: {exc}") from exc
+    except (OSError, UnicodeError):
+        raise CohortRecordError("cannot read cohort records as UTF-8") from None
     except json.JSONDecodeError as exc:
-        raise CohortRecordError(f"{path}: not a JSON document: {exc}") from exc
+        raise CohortRecordError(f"invalid JSON at line {exc.lineno}, column {exc.colno}") from None
     if not isinstance(raw, dict):
-        raise CohortRecordError(f"{path}: expected a JSON object, got {type(raw).__name__}")
+        raise CohortRecordError("expected a JSON object")
 
     if raw.get("data_origin") != "simulation":
         raise CohortRecordError(
-            f"{path}: data_origin must be 'simulation' for this analysis"
+            "data_origin must be 'simulation' for this analysis"
         )
 
     patient_ids = raw.get("patient_id")
@@ -73,51 +73,51 @@ def load_cohort(path: Path) -> Cohort:
         not isinstance(value, str) or not value.strip() or value != value.strip()
         for value in patient_ids
     ):
-        raise CohortRecordError(f"{path}: patient_id must be a nonempty list of nonempty strings")
+        raise CohortRecordError("patient_id must be a nonempty list of nonempty strings")
 
     columns: dict[str, Array] = {}
     for key in _REQUIRED_KEYS:
         if key not in raw:
-            raise CohortRecordError(f"{path}: missing required key {key!r}")
+            raise CohortRecordError(f"missing required key {key!r}")
         try:
             column = np.asarray(raw[key], dtype=np.float64)
-        except (TypeError, ValueError) as exc:
-            raise CohortRecordError(f"{path}: key {key!r} is not a list of numbers: {exc}") from exc
+        except (TypeError, ValueError, OverflowError):
+            raise CohortRecordError(f"key {key!r} must be a list of numbers") from None
         if column.ndim != 1:
-            raise CohortRecordError(f"{path}: key {key!r} must be a flat list, got {column.ndim}D")
+            raise CohortRecordError(f"key {key!r} must be a flat list")
         if column.size == 0:
-            raise CohortRecordError(f"{path}: key {key!r} is empty")
+            raise CohortRecordError(f"key {key!r} is empty")
         if not bool(np.all(np.isfinite(column))):
-            raise CohortRecordError(f"{path}: key {key!r} contains a non-finite value")
+            raise CohortRecordError(f"key {key!r} contains a non-finite value")
         columns[key] = column
 
     lengths = {key: int(column.size) for key, column in columns.items()}
     if len({lengths[key] for key in _PAIR_KEYS}) != 1:
-        raise CohortRecordError(f"{path}: pair-level keys disagree on length: {lengths}")
+        raise CohortRecordError("pair-level keys disagree on length")
     if len(patient_ids) != lengths["label"]:
-        raise CohortRecordError(f"{path}: patient_id must contain one key per pair")
+        raise CohortRecordError("patient_id must contain one key per pair")
     if len({lengths[key] for key in _SURVIVAL_KEYS}) != 1:
-        raise CohortRecordError(f"{path}: survival keys disagree on length: {lengths}")
+        raise CohortRecordError("survival keys disagree on length")
     donors = set(patient_ids)
     if lengths["survival_time"] != len(donors):
-        raise CohortRecordError(f"{path}: survival arrays must contain exactly one row per simulated donor")
+        raise CohortRecordError("survival arrays must contain exactly one row per simulated donor")
     if np.any(columns["survival_time"] < 0):
-        raise CohortRecordError(f"{path}: survival times must be nonnegative")
+        raise CohortRecordError("survival times must be nonnegative")
     if "survival_patient_id" in raw:
         survival_ids = raw["survival_patient_id"]
         if (not isinstance(survival_ids, list) or not all(isinstance(i, str) for i in survival_ids)
                 or len(survival_ids) != len(donors) or set(survival_ids) != donors):
-            raise CohortRecordError(f"{path}: survival_patient_id must identify each simulated donor once")
+            raise CohortRecordError("survival_patient_id must identify each simulated donor once")
     for key in ("region", "center"):
         if np.any(columns[key] != np.floor(columns[key])):
-            raise CohortRecordError(f"{path}: {key} identifiers must be integers")
+            raise CohortRecordError(f"{key} identifiers must be integers")
     if lengths["lead_times"] < 2:
-        raise CohortRecordError(f"{path}: lead_times needs at least two entries")
+        raise CohortRecordError("lead_times needs at least two entries")
 
     for key in _BINARY_KEYS:
         values = columns[key]
         if not bool(np.all(np.isin(values, (0.0, 1.0)))):
-            raise CohortRecordError(f"{path}: key {key!r} must be binary, got {values.tolist()[:8]}")
+            raise CohortRecordError(f"key {key!r} must be binary")
 
     return Cohort(
         patient_id=np.asarray(patient_ids, dtype=np.str_),

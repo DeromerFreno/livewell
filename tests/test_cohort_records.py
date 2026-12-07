@@ -24,12 +24,7 @@ _REQUIRED = (
 
 
 def _degenerate_records() -> dict[str, Any]:
-    """A deliberately invalid structure, used only to trigger a rejection.
-
-    Every field is the smallest degenerate value of the wrong kind for a study
-    cohort. It is never valid input, is written straight into a temporary
-    directory, and is not part of the package.
-    """
+    """Minimal simulated records for testing individual field errors."""
     records: dict[str, Any] = {key: [0] for key in _REQUIRED}
     records["lead_times"] = [0, 0]
     records["data_origin"] = "simulation"
@@ -44,8 +39,22 @@ def _write(tmp_path: Path, payload: Any) -> Path:
 
 
 def test_missing_file_is_rejected(tmp_path: Path) -> None:
-    with pytest.raises(CohortRecordError):
-        load_cohort(tmp_path / "absent.json")
+    path = tmp_path / "absent.json"
+    with pytest.raises(CohortRecordError) as caught:
+        load_cohort(path)
+    assert path.name not in str(caught.value)
+    assert str(tmp_path) not in str(caught.value)
+
+
+def test_invalid_score_reports_field_without_echoing_value(tmp_path: Path) -> None:
+    records = _degenerate_records()
+    invalid_score = "invalid-field-value"
+    records["dynamics_score"] = [invalid_score]
+    with pytest.raises(CohortRecordError, match="dynamics_score") as caught:
+        load_cohort(_write(tmp_path, records))
+    assert invalid_score not in str(caught.value)
+    assert str(tmp_path) not in str(caught.value)
+    assert caught.value.__suppress_context__
 
 
 def test_non_json_document_is_rejected(tmp_path: Path) -> None:
