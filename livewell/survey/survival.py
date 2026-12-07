@@ -28,43 +28,35 @@ class CoxFit:
 def cox_ph(time: Array, event: IntArray, covariates: Array, iters: int = 50, tol: float = 1.0e-8) -> CoxFit:
     if covariates.ndim == 1:
         covariates = covariates[:, None]
-    n, p = covariates.shape
+    p = covariates.shape[1]
     order = np.argsort(-time)
-    e = event[order]
+    e = event[order] == 1
     x = covariates[order]
+    # Breslow ties include everyone observed at the event time in its risk set.
+    risk_end = np.searchsorted(-time[order], -time[order][e], side="right") - 1
+    undefined = CoxFit(np.full(p, np.nan), np.full(p, np.nan))
+    if not e.any():
+        return undefined
     beta = np.zeros(p, dtype=np.float64)
+    outer_x = x[:, :, None] * x[:, None, :]
     for _ in range(iters):
         eta = x @ beta
-        w = np.exp(eta)
-        risk_sum = np.cumsum(w)
-        risk_x = np.cumsum(w[:, None] * x, axis=0)
-        risk_xx = np.cumsum(w[:, None, None] * (x[:, :, None] * x[:, None, :]), axis=0)
-        grad = np.zeros(p, dtype=np.float64)
-        hess = np.zeros((p, p), dtype=np.float64)
-        for i in range(n):
-            if e[i] != 1:
-                continue
-            mean = risk_x[i] / risk_sum[i]
-            grad += x[i] - mean
-            cov = risk_xx[i] / risk_sum[i] - np.outer(mean, mean)
-            hess -= cov
-        step = np.linalg.solve(hess - 1.0e-9 * np.eye(p), grad)
-        beta = beta - step
-        if float(np.max(np.abs(step))) < tol:
-            break
-    eta = x @ beta
-    w = np.exp(eta)
-    risk_sum = np.cumsum(w)
-    risk_x = np.cumsum(w[:, None] * x, axis=0)
-    risk_xx = np.cumsum(w[:, None, None] * (x[:, :, None] * x[:, None, :]), axis=0)
-    info = np.zeros((p, p), dtype=np.float64)
-    for i in range(n):
-        if e[i] != 1:
-            continue
-        mean = risk_x[i] / risk_sum[i]
-        info += risk_xx[i] / risk_sum[i] - np.outer(mean, mean)
-    cov_beta = np.linalg.inv(info + 1.0e-9 * np.eye(p))
-    return CoxFit(coef=beta, se=np.sqrt(np.diag(cov_beta)))
+        weights = np.exp(eta - np.max(eta))
+        risk = np.cumsum(weights)[risk_end]
+        if np.any(risk == 0):
+            return undefined
+        mean = np.cumsum(weights[:, None] * x, axis=0)[risk_end] / risk[:, None]
+        second = np.cumsum(weights[:, None, None] * outer_x, axis=0)[risk_end] / risk[:, None, None]
+        info = np.sum(second - mean[:, :, None] * mean[:, None, :], axis=0)
+        # All-censored, constant-group and separated data have no finite estimable HR.
+        if np.min(np.linalg.eigvalsh(info)) <= 1e-12:
+            return undefined
+        score = (x[e] - mean).sum(axis=0)
+        step = np.linalg.solve(info, score)
+        if np.max(np.abs(step)) < tol:
+            return CoxFit(coef=beta, se=np.sqrt(np.diag(np.linalg.inv(info))))
+        beta += step
+    return undefined
 
 
 def log_rank(time: Array, event: IntArray, group: IntArray) -> tuple[float, float]:
@@ -84,6 +76,6 @@ def log_rank(time: Array, event: IntArray, group: IntArray) -> tuple[float, floa
         exp += d_total * n_one / n_total
         var += d_total * (n_one / n_total) * (1.0 - n_one / n_total) * (n_total - d_total) / (n_total - 1.0)
     if var <= 0.0:
-        return 0.0, 1.0
+        return float("nan"), float("nan")
     chi = (obs - exp) ** 2 / var
     return float(chi), float(stats.chi2.sf(chi, 1))

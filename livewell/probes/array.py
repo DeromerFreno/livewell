@@ -15,9 +15,10 @@ class SensorArray:
         self.dt = dt_hours
         self._scale = self._channel_scale()
         self._floor = self._channel_floor()
+        self._days, self._retention = np.asarray(((0.0, 1.0), *spec.retention_profile)).T
 
     def _channel_scale(self) -> Array:
-        return np.array([320.0, 410.0, 540.0, spec_teer(self.spec), 2.0], dtype=np.float64)
+        return np.array([*self.spec.cytokine_scales, spec_teer(self.spec), 2.0], dtype=np.float64)
 
     def _channel_floor(self) -> Array:
         lod = np.array(self.spec.lod, dtype=np.float64)
@@ -36,7 +37,12 @@ class SensorArray:
         physical = clean * self._scale
         # Identical nominal response in each zone, with independent sensor noise.
         # No spatial transport or per-channel drift rates are specified here.
-        retention = max(0.0, 1.0 - drift_fraction * self.spec.drift_per_day)
+        if not np.isfinite(drift_fraction) or drift_fraction < 0:
+            raise ValueError("elapsed days must be nonnegative")
+        if self.spec.retention_profile:
+            retention = float(np.interp(drift_fraction, self._days, self._retention))
+        else:
+            retention = max(0.0, 1.0 - drift_fraction * self.spec.drift_per_day)
         noise = (
             gen.normal(0.0, 1.0, (self.spec.zone_count, self.n_output)) * self.noise_floor()
             if gen is not None

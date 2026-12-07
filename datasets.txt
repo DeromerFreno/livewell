@@ -1,24 +1,21 @@
 RESOURCE INVENTORY
 ==================
 
-This study uses no public machine-learning dataset. The matched clinical records
-that support the clinical-correlation analysis are de-identified and are held
-under applicable data-access terms; they are not redistributed with this repository. The
-clinical-correlation step reads your access-controlled copy of them; no other
-step needs them.
+The revised manuscript describes simulated donors, assigned drug-response
+labels and simulated survival. The earlier resource inventory described the
+same analysis as using de-identified, access-controlled clinical records.
+The source records and generation log are unavailable, so the discrepancy
+identified in the manuscript remains unresolved.
 
-This repository ships no cohort data. The clinical-correlation analysis reads a
-de-identified, access-controlled records file that is supplied at run time
-(`python -m livewell.panel correlate --records PATH`, or `cohort.records` in the
-experiment configuration); nothing is downloaded and no cohort is produced in
-process. The loader layout is documented in `livewell/hatchery/cohort.py`, and
-the records must contain one de-identified patient_id per pair for the
-patient-cluster bootstrap. The validity of any estimates depends on the
-provenance and completeness of the records supplied by the investigator.
+The analysis command accepts caller-supplied records explicitly declared as
+simulated. No cohort or cohort-generation pipeline ships with this repository.
+The loader layout is documented in livewell/hatchery/cohort.py. Use one
+simulated donor identifier per pair and one survival row per donor. The
+declaration records the caller's description of the source.
 
 The only externally hosted resources are the reference pages for the three
 commercial hepatocellular-carcinoma cell lines named in the device
-characterization. Each link below returned HTTP 200 on verification.
+characterization.
 
 HepG2
   Cellosaurus  https://www.cellosaurus.org/CVCL_0027
@@ -36,8 +33,6 @@ ACCESS NOTES
 
 Cell lines ship under the supplying repository material-transfer terms.
 
-The patient-derived-organoid specimens and the paired clinical course are
-described in the manuscript as de-identified and subject to access conditions.
-They are not redistributed here; none
-of the software checks distributed here require them, and no cohort records are
-shipped with or produced by this repository.
+The manuscript identifies EC-01 and EC-02 as experimental sorafenib
+dose-response records. The original dose-response data are unavailable in
+this package. The cell-line reference pages supply identifiers only.

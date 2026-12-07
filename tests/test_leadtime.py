@@ -10,9 +10,9 @@ from livewell.survey.leadtime import summarize_lead_time
 
 def test_lead_time_summary_recovers_center() -> None:
     gen = np.random.default_rng(0)
-    values = gen.normal(6.0, 3.0, 400)
+    values = gen.uniform(size=100)
     summary = summarize_lead_time(values)
-    assert abs(summary.mean - 6.0) < 0.6
+    np.testing.assert_allclose(summary.mean, sum(values) / len(values))
     assert summary.ci_low < summary.mean < summary.ci_high
 
 

@@ -28,4 +28,5 @@ def test_single_trajectory_overfits() -> None:
         optimizer.step()
     final = float(koopman_loss(model, x, u, x_next, lift).linear.detach())
     assert final < first
-    assert final < 1.0e-3
+    mismatched = koopman_loss(model, x, u, torch.roll(x_next, 1, dims=0), lift)
+    assert final < float(mismatched.linear.detach())

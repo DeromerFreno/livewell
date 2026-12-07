@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import pickle
 from pathlib import Path
 
 import numpy as np
@@ -17,17 +19,23 @@ class CheckpointModel:
     """NumPy interface to a fixed, offline-identified neural Koopman model."""
 
     def __init__(self, spec: ExperimentSpec, plant: Plant, path: Path) -> None:
-        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+        try:
+            checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        except pickle.UnpicklingError as exc:
+            raise ValueError("unsupported checkpoint encoding; regenerate it with cycle") from exc
         if checkpoint.get("identification") != "ridge":
             raise ValueError("checkpoint lacks ridge identification; rerun cycle")
-        if not np.isclose(checkpoint.get("ridge", float("nan")), spec.lift.ridge):
-            raise ValueError("checkpoint ridge does not match experiment configuration")
-        if checkpoint.get("lift_spec") != spec.lift.model_dump():
+        config = (json.loads(checkpoint["config_json"]) if "config_json" in checkpoint else
+                  {"lift": checkpoint.get("lift_spec"), "plant": checkpoint.get("plant_spec")})
+        if config["lift"] is None or spec.lift.model_validate(config["lift"]) != spec.lift:
             raise ValueError("checkpoint lift configuration does not match")
-        if checkpoint.get("plant_spec") != spec.plant.model_dump():
+        if config["plant"] != spec.plant.model_dump():
             raise ValueError("checkpoint plant configuration does not match")
         self.model = KoopmanModel(spec.lift, spec.plant, plant.output_matrix)
-        self.model.load_state_dict(checkpoint["state"])
+        weights = checkpoint["state"]
+        if not torch.equal(weights["readout"], self.model.readout):
+            raise ValueError("checkpoint sensor calibration does not match; regenerate it with cycle")
+        self.model.load_state_dict(weights)
         self.model.eval()
         self.transition = self.model.transition.detach().numpy().astype(np.float64)
         self.control = self.model.control.detach().numpy().astype(np.float64)

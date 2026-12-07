@@ -5,6 +5,7 @@ import torch
 from torch import Tensor, nn
 
 from livewell.gear.schema import LiftSpec, PlantSpec
+from livewell.reef.plant import Plant
 
 _ACT: dict[str, type[nn.Module]] = {"tanh": nn.Tanh, "elu": nn.ELU, "gelu": nn.GELU}
 
@@ -52,6 +53,7 @@ class KoopmanModel(nn.Module):
         self.register_buffer("select", select)
         cz = torch.tensor(output_map, dtype=torch.float32) @ select
         self.register_buffer("readout", cz)
+        self.register_buffer("output_offset", torch.tensor(Plant.output_offset, dtype=torch.float32), persistent=False)
 
     def lift(self, x: Tensor) -> Tensor:
         out: Tensor = self.dictionary(x)
@@ -65,7 +67,7 @@ class KoopmanModel(nn.Module):
         return out
 
     def emit(self, z: Tensor) -> Tensor:
-        out: Tensor = z @ self.readout.t()
+        out: Tensor = z @ self.readout.t() + self.output_offset
         return out
 
     def matrices(self) -> tuple[Tensor, Tensor, Tensor]:

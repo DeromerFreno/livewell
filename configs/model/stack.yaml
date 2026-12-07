@@ -1,7 +1,7 @@
 inherit: ../data/chip.yaml
 lift:
   n_observable: 12
-  hidden: [64, 64]
+  hidden: [64]  # two affine layers: four states -> hidden -> eight learned coordinates
   activation: tanh
   ridge: 0.001
   recon_weight: 1.0
@@ -21,5 +21,10 @@ safety:
   drug_ceiling: 1.0
   drug_ramp_cap: 0.15
   viability_guard: 0.2
+  teer_guard: 0.60
+  shear_margin_fraction: 0.10
+  oxygen_margin: 0.02
+  drug_margin_fraction: 0.15
+  teer_margin_fraction: 0.08
   track_weight: 1.0
   effort_weight: 0.05

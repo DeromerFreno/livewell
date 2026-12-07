@@ -6,6 +6,7 @@ import numpy as np
 import numpy.typing as npt
 
 from livewell.gear.schema import SafetySpec
+from livewell.pumps.safety import SafetySet
 from livewell.reef.plant import Plant
 
 Array = npt.NDArray[np.float64]
@@ -32,13 +33,9 @@ def fit_affine_koopman(
 ) -> AffineModel:
     n = plant.spec.n_state
     m = plant.spec.n_input
-    low = np.array([0.0, safety.oxygen_floor, 0.0])
-    high = np.array([safety.shear_ceiling, safety.oxygen_ceiling, safety.drug_ceiling])
-    xs = gen.uniform(0.0, 1.2, size=(samples, n))
-    us = gen.uniform(low, high, size=(samples, m))
-    nxt = np.empty((samples, n), dtype=np.float64)
-    for i in range(samples):
-        nxt[i] = plant.step(xs[i], us[i], resistance)
+    limits = SafetySet(safety, plant.dt)
+    low, high = limits.input_box(1)
+    xs, us, nxt = plant.characterization_transitions(samples, gen, low, high, limits.step_cap, resistance)
     feat = np.concatenate([xs, us, np.ones((samples, 1))], axis=1)
     gram = feat.T @ feat + ridge * np.eye(feat.shape[1])
     weight = np.linalg.solve(gram, feat.T @ nxt).T

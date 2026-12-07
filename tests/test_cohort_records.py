@@ -32,6 +32,8 @@ def _degenerate_records() -> dict[str, Any]:
     """
     records: dict[str, Any] = {key: [0] for key in _REQUIRED}
     records["lead_times"] = [0, 0]
+    records["data_origin"] = "simulation"
+    records["patient_id"] = ["donor-1"]
     return records
 
 
@@ -102,4 +104,15 @@ def test_short_lead_time_series_is_rejected(tmp_path: Path) -> None:
     records = _degenerate_records()
     records["lead_times"] = [0]
     with pytest.raises(CohortRecordError):
+        load_cohort(_write(tmp_path, records))
+
+
+@pytest.mark.parametrize("origin", [None, "clinical", "unknown"])
+def test_only_explicitly_simulated_cohort_is_accepted(tmp_path: Path, origin: str | None) -> None:
+    records = _degenerate_records()
+    if origin is None:
+        del records["data_origin"]
+    else:
+        records["data_origin"] = origin
+    with pytest.raises(CohortRecordError, match="data_origin"):
         load_cohort(_write(tmp_path, records))

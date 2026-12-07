@@ -7,7 +7,7 @@ from scipy.linalg import cho_factor, cho_solve
 Array = npt.NDArray[np.float64]
 
 
-def solve_box_qp(
+def solve_box_qp_info(
     p_mat: Array,
     q_vec: Array,
     a_mat: Array,
@@ -18,14 +18,15 @@ def solve_box_qp(
     alpha: float = 1.6,
     iters: int = 400,
     tol: float = 1.0e-7,
-) -> Array:
+) -> tuple[Array, bool]:
     dim = p_mat.shape[0]
-    kkt = p_mat + sigma * np.eye(dim) + rho * (a_mat.T @ a_mat)
-    factor = cho_factor(kkt, lower=True, check_finite=False)
+    proximal = p_mat + sigma * np.eye(dim)
+    constraint_gram = a_mat.T @ a_mat
+    factor = cho_factor(proximal + rho * constraint_gram, lower=True, check_finite=False)
     x = np.zeros(dim, dtype=np.float64)
     z = np.zeros(a_mat.shape[0], dtype=np.float64)
     y = np.zeros(a_mat.shape[0], dtype=np.float64)
-    for _ in range(iters):
+    for iteration in range(iters):
         rhs = sigma * x - q_vec + a_mat.T @ (rho * z - y)
         x_new = cho_solve(factor, rhs, check_finite=False)
         ax = a_mat @ x_new
@@ -37,8 +38,25 @@ def solve_box_qp(
         x = x_new
         z = z_new
         if primal < tol and dual < tol:
-            break
-    return x
+            return x, True
+        if (iteration + 1) % 25 == 0:
+            # Residual balancing uses the unscaled dual y, which stays fixed
+            # across penalty updates. The objective and tolerance are unchanged.
+            new_rho = rho
+            if primal > 10 * dual:
+                new_rho = min(2 * rho, 1e5)
+            elif dual > 10 * primal:
+                new_rho = max(rho / 2, 1e-5)
+            if new_rho != rho:
+                rho = new_rho
+                factor = cho_factor(proximal + rho * constraint_gram, lower=True, check_finite=False)
+    return x, False
+
+
+def solve_box_qp(p_mat: Array, q_vec: Array, a_mat: Array, lower: Array, upper: Array,
+                 rho: float = 1.0, sigma: float = 1.0e-6, alpha: float = 1.6,
+                 iters: int = 400, tol: float = 1.0e-7) -> Array:
+    return solve_box_qp_info(p_mat, q_vec, a_mat, lower, upper, rho, sigma, alpha, iters, tol)[0]
 
 
 def project_box(a_mat: Array, x: Array, lower: Array, upper: Array) -> Array:

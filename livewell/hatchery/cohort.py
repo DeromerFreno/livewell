@@ -46,25 +46,13 @@ _REQUIRED_KEYS = (*_PAIR_KEYS, *_SURVIVAL_KEYS, "lead_times")
 
 
 def load_cohort(path: Path) -> Cohort:
-    """Read the de-identified cohort records from ``path``.
+    """Read a caller-supplied simulation cohort from a JSON file.
 
-    The records are access-controlled and are not distributed with this
-    repository, so the caller supplies the path. The file is a single JSON
-    object whose keys are the eleven :class:`Cohort` fields, each mapped to a
-    flat list:
-
-    ``label``, ``dynamics_score``, ``endpoint_score``, ``dynamics_call``,
-    ``endpoint_call``, ``center`` and ``region`` carry one entry per
-    organoid--outcome pair. ``patient_id`` contains one nonempty de-identified
-    string per pair; identical strings identify pairs from the same patient.
-    ``survival_time``, ``survival_event`` and
-    ``survival_group`` carry one entry per patient; ``lead_times`` carries one
-    entry per recorded early-warning interval. The three groups need not be the
-    same length.
-
-    Raises :class:`CohortRecordError` if the file cannot be read, is not a JSON
-    object, is missing a key, or holds a field that is not finite, not binary
-    where it must be, or too short to summarise.
+    The object must declare ``data_origin: simulation``. Pair-level arrays
+    include ``patient_id`` (a legacy field name for simulated donor IDs),
+    response labels, scores, calls, and simulation strata. Survival arrays
+    are donor-level. A declaration records the caller's intended provenance;
+    it cannot independently verify how the data were produced.
     """
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -74,6 +62,11 @@ def load_cohort(path: Path) -> Cohort:
         raise CohortRecordError(f"{path}: not a JSON document: {exc}") from exc
     if not isinstance(raw, dict):
         raise CohortRecordError(f"{path}: expected a JSON object, got {type(raw).__name__}")
+
+    if raw.get("data_origin") != "simulation":
+        raise CohortRecordError(
+            f"{path}: data_origin must be 'simulation' for this analysis"
+        )
 
     patient_ids = raw.get("patient_id")
     if not isinstance(patient_ids, list) or not patient_ids or any(
@@ -105,6 +98,19 @@ def load_cohort(path: Path) -> Cohort:
         raise CohortRecordError(f"{path}: patient_id must contain one key per pair")
     if len({lengths[key] for key in _SURVIVAL_KEYS}) != 1:
         raise CohortRecordError(f"{path}: survival keys disagree on length: {lengths}")
+    donors = set(patient_ids)
+    if lengths["survival_time"] != len(donors):
+        raise CohortRecordError(f"{path}: survival arrays must contain exactly one row per simulated donor")
+    if np.any(columns["survival_time"] < 0):
+        raise CohortRecordError(f"{path}: survival times must be nonnegative")
+    if "survival_patient_id" in raw:
+        survival_ids = raw["survival_patient_id"]
+        if (not isinstance(survival_ids, list) or not all(isinstance(i, str) for i in survival_ids)
+                or len(survival_ids) != len(donors) or set(survival_ids) != donors):
+            raise CohortRecordError(f"{path}: survival_patient_id must identify each simulated donor once")
+    for key in ("region", "center"):
+        if np.any(columns[key] != np.floor(columns[key])):
+            raise CohortRecordError(f"{path}: {key} identifiers must be integers")
     if lengths["lead_times"] < 2:
         raise CohortRecordError(f"{path}: lead_times needs at least two entries")
 

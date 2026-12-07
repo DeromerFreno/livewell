@@ -33,10 +33,23 @@ class LiftedModel(Protocol):
 
 
 @dataclass(frozen=True)
+class ArmTrace:
+    measured: Array
+    model_outputs: Array
+    inputs: Array
+    inputs_feasible: bool
+    cap_steps: int
+    unreachable_teer_steps: int
+
+
+@dataclass(frozen=True)
 class LoopReport:
     closed_track: float
     open_track: float
     feasible: bool
+    open_arm: ArmTrace
+    closed_arm: ArmTrace
+    reference: Array
 
     @property
     def reduction(self) -> float:
@@ -59,106 +72,101 @@ class ClosedLoop:
         self.sensors = sensors
         self.model = model
         self.ablations = ablations
-        self._readout_pinv = np.linalg.pinv(model.readout)
+        self.channels = np.ones(plant.spec.n_output, dtype=bool)
+        if "multimodal_fusion" in ablations:
+            self.channels[[2, 3]] = False
+        self._readout_pinv = np.linalg.pinv(model.readout[self.channels])
         self.steering = SteeringCore(
-            model.transition, model.control, model.readout, spec.horizon, spec.safety
+            model.transition, model.control, model.readout, spec.horizon, spec.safety,
+            plant.dt, plant.output_offset,
         )
         self.estimator = MovingHorizonEstimator(
-            model.transition,
-            model.control,
-            model.readout,
-            model.select,
-            spec.horizon,
-            sensors.noise_floor() / np.array([320.0, 410.0, 540.0, spec.probe.teer_baseline, 2.0])
-            / np.sqrt(spec.probe.zone_count),
+            model.transition, model.control, model.readout, model.select, spec.horizon,
+            sensors.to_state_units(sensors.noise_floor()) / np.sqrt(spec.probe.zone_count),
+            plant.output_offset, self.channels,
         )
-        if "multimodal_fusion" in ablations:
-            self.estimator.rv[[2, 3]] *= 1.0e6
-        self.target_state = np.array([0.3, 0.35, 0.85, 0.15], dtype=np.float64)
-        self.target_output = plant.output_matrix @ self.target_state
+        self.initial_rv = self.estimator.rv.copy()
+        # The original five-channel trajectory is unavailable. Keep the demo's
+        # constant four targets and use the documented normalized oxygen setpoint.
+        self.target_output = plant.observe(np.array([0.3, 0.35, 0.85, 0.15]))
+        self.target_output[4] = plant.observe(np.ones(plant.spec.n_state))[4]
 
-    def _track_error(self, outputs: Array) -> float:
-        ref = self._sensor_coordinates(self.target_output)
-        return tracking_error(outputs, np.broadcast_to(ref, outputs.shape))
-
-    @staticmethod
-    def _sensor_coordinates(outputs: Array) -> Array:
-        # The model's fifth coordinate is -hypoxia, not physical oxygen.
-        # Use a unit-baseline surrogate for simulation; it is not calibration.
-        result = outputs.copy()
-        result[..., 4] += 1.0
-        return result
-
-    def run_open(self, resistance: float, gen: np.random.Generator, steps: int) -> Array:
-        schedule = np.tile(np.array([0.5, 0.55, 0.2]), (steps, 1))
-        _, outputs = self.plant.rollout(schedule, resistance, gen)
-        return np.array([
-            self.sensors.to_state_units(self.sensors.measure(
-                self._sensor_coordinates(output), gen, k * self.plant.dt / 24.0
-            ))
-            for k, output in enumerate(outputs[1:])
-        ])
-
-    def run_closed(self, resistance: float, gen: np.random.Generator, steps: int) -> tuple[Array, bool]:
-        he = self.spec.horizon.estimation
+    def _run_arm(self, resistance: float, gen: np.random.Generator, reference: Array,
+                 feedback: bool) -> ArmTrace:
+        steps = len(reference)
         x = self.plant.initial_state()
-        clean0 = self.plant.output_matrix @ x
-        initial = self.sensors.to_state_units(self.sensors.measure(self._sensor_coordinates(clean0), gen))
-        initial[4] -= 1.0
-        meas_hist = [initial]
-        u_hist: list[Array] = []
-        z_prior = self.model.lift(x)
-        outputs = np.empty((steps, self.plant.spec.n_output), dtype=np.float64)
-        feasible = True
+        initial = self.sensors.to_state_units(self.sensors.measure(self.plant.observe(x), gen))
+        measurements = np.empty((steps + 1, self.plant.spec.n_output))
+        measurements[0] = initial
+        inputs = np.empty((steps, self.plant.spec.n_input))
+        model_outputs = np.empty_like(reference)
+        cap_steps = 0
+        unreachable_teer_steps = 0
+        inputs_feasible = True
         prev_drug = 0.0
+        he = self.spec.horizon.estimation
+        self.estimator.rv = self.initial_rv.copy()
+        prior = self.model.lift(x)
         for k in range(steps):
-            window_y = np.array(meas_hist[-he:])
-            window_u = (
-                np.array(u_hist[-max(he - 1, 1):])
-                if u_hist else np.zeros((1, self.plant.spec.n_input))
-            )
-            if "koopman_mhe" in self.ablations:
-                x_hat = self.model.select @ (self._readout_pinv @ window_y[-1])
-            elif window_y.shape[0] < 2:
-                x_hat = x
+            if feedback and "safety_mpc" not in self.ablations:
+                start = max(0, k + 1 - he)
+                if "koopman_mhe" in self.ablations:
+                    centered = (measurements[k] - self.plant.output_offset)[self.channels]
+                    x_hat = self.model.select @ (self._readout_pinv @ centered)
+                else:
+                    x_hat, window = self.estimator.estimate(
+                        measurements[start:k + 1], inputs[start:k], prior,
+                    )
+                    # Both growing and sliding windows use the smoothed estimate
+                    # for the next window's *start*, lifted via the fixed dictionary.
+                    next_index = int(len(window) == he)
+                    prior = self.model.lift(self.model.select @ window[next_index])
+                end = np.minimum(k + np.arange(self.spec.horizon.control), steps - 1)
+                u = self.steering.solve(self.model.lift(x_hat), reference[end], prev_drug)
+                cap_steps += int(not self.steering.last_converged)
+                unreachable_teer_steps += int(not self.steering.last_teer_feasible)
             else:
-                if window_u.shape[0] < window_y.shape[0] - 1:
-                    pad = np.tile(window_u[:1], (window_y.shape[0] - 1 - window_u.shape[0], 1))
-                    window_u = np.vstack([pad, window_u]) if window_u.size else pad
-                x_hat, _ = self.estimator.estimate(window_y, window_u[-(window_y.shape[0] - 1) :], z_prior)
-            z0 = self.model.lift(x_hat)
-            z_prior = z0
-            if "safety_mpc" in self.ablations:
                 u = self.steering.safety.enforce(np.array([0.5, 0.55, 0.2]), prev_drug)
-            else:
-                u = self.steering.solve(z0, self.target_output, prev_drug)
-            if not self.steering.safety.contains(u, prev_drug):
-                feasible = False
+            inputs_feasible &= self.steering.safety.contains(u, prev_drug)
             prev_drug = float(u[2])
+            inputs[k] = u
             x = self.plant.step(x, u, resistance) + self.plant.dt * gen.normal(
                 0.0, self.plant.spec.process_noise, self.plant.spec.n_state
             )
             x = np.clip(x, 0.0, 1.5)
-            clean = self.plant.output_matrix @ x
-            day_fraction = (k * self.plant.dt) / 24.0
-            measured = self.sensors.to_state_units(
-                self.sensors.measure(self._sensor_coordinates(clean), gen, day_fraction)
+            model_outputs[k] = self.plant.observe(x)
+            elapsed_days = (k + 1) * self.plant.dt / 24.0
+            measurements[k + 1] = self.sensors.to_state_units(
+                self.sensors.measure(model_outputs[k], gen, elapsed_days)
             )
-            observer_measurement = measured.copy()
-            observer_measurement[4] -= 1.0
-            meas_hist.append(observer_measurement)
-            u_hist.append(u)
-            outputs[k] = measured
-        return outputs, feasible
+        return ArmTrace(measurements[1:], model_outputs, inputs, inputs_feasible, cap_steps, unreachable_teer_steps)
 
-    def evaluate(self, resistance: float, seed: int, steps: int | None = None) -> LoopReport:
-        horizon = steps if steps is not None else self.plant.horizon_steps()
-        gen_open = np.random.default_rng(seed)
-        gen_closed = np.random.default_rng(seed)
-        open_out = self.run_open(resistance, gen_open, horizon)
-        closed_out, feasible = self.run_closed(resistance, gen_closed, horizon)
+    def _reference(self, steps: int, reference: Array | None = None) -> Array:
+        if steps < 1:
+            raise ValueError("the run must contain at least one control step")
+        if reference is None:
+            return np.broadcast_to(self.target_output, (steps, self.plant.spec.n_output))
+        ref = np.asarray(reference, dtype=float)
+        if ref.shape != (steps, self.plant.spec.n_output) or not np.isfinite(ref).all() or np.any(ref < 1e-8):
+            raise ValueError("reference must contain one row of five positive finite setpoints per step")
+        return ref
+
+    def run_open(self, resistance: float, gen: np.random.Generator, steps: int) -> Array:
+        return self._run_arm(resistance, gen, self._reference(steps), False).measured
+
+    def run_closed(self, resistance: float, gen: np.random.Generator, steps: int) -> tuple[Array, bool]:
+        arm = self._run_arm(resistance, gen, self._reference(steps), True)
+        return arm.measured, arm.inputs_feasible
+
+    def evaluate(self, resistance: float, seed: int, steps: int | None = None,
+                 reference: Array | None = None) -> LoopReport:
+        horizon = self.plant.horizon_steps() if steps is None else steps
+        ref = self._reference(horizon, reference)
+        open_arm = self._run_arm(resistance, np.random.default_rng(seed), ref, False)
+        closed_arm = self._run_arm(resistance, np.random.default_rng(seed), ref, True)
         return LoopReport(
-            closed_track=self._track_error(closed_out),
-            open_track=self._track_error(open_out),
-            feasible=feasible,
+            closed_track=tracking_error(closed_arm.measured, ref),
+            open_track=tracking_error(open_arm.measured, ref),
+            feasible=closed_arm.inputs_feasible,
+            open_arm=open_arm, closed_arm=closed_arm, reference=ref,
         )

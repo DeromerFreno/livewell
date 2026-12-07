@@ -7,15 +7,19 @@ import pytest
 
 from livewell.hatchery.cohort import CohortRecordError, load_cohort
 from livewell.survey.inference import cluster_bootstrap_indices
-from livewell.survey.report import assemble
+from livewell.survey.metrics import auroc
+from livewell.survey.report import assemble, paired_cluster_analysis
 from livewell.survey.tracking import tracking_error
 
 
 def test_tracking_is_equal_weight_channel_percentage_at_each_step() -> None:
-    reference = np.array([[1, 10, 100, 2, 4], [2, 20, 200, 4, 8]], dtype=float)
-    measured = reference * np.array([[1.1, 0.8, 1.0, 1.0, 1.0], [1.3, 1, 1, 1, 1]])
-    assert tracking_error(measured, reference) == pytest.approx(6.0)
-    assert tracking_error(measured * 7, reference * 7) == pytest.approx(6.0)
+    rng = np.random.default_rng(3)
+    reference = rng.uniform(1, 10, size=(8, 5))
+    deviations = rng.uniform(-0.5, 0.5, size=reference.shape)
+    measured = reference * (1 + deviations)
+    expected = 100 * np.abs(deviations).mean()
+    assert tracking_error(measured, reference) == pytest.approx(expected)
+    assert tracking_error(measured * 7, reference * 7) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("bad", [0, 1e-10, float("nan"), -1])
@@ -39,24 +43,33 @@ def test_patient_bootstrap_keeps_entire_clusters_and_duplicates() -> None:
 
 
 def test_records_require_pair_mapping_and_report_cluster_intervals(tmp_path) -> None:
+    rng = np.random.default_rng(7)
+    donors = np.arange(10)
+    ids = np.repeat(donors, rng.integers(1, 4, size=donors.size))
+    label = rng.integers(2, size=ids.size)
+    dynamics, endpoint = rng.normal(size=(2, ids.size))
+    calls = dynamics > 0
     data = {
-        "patient_id": ["p1", "p1", "p2", "p3", "p3", "p4"],
-        "label": [0, 1, 0, 1, 0, 1],
-        "dynamics_score": [0.1, 0.8, 0.2, 0.7, 0.6, 0.9],
-        "endpoint_score": [0.3, 0.6, 0.4, 0.8, 0.2, 0.7],
-        "dynamics_call": [0, 1, 0, 1, 1, 1],
-        "endpoint_call": [0, 1, 0, 1, 0, 1],
-        "center": [1] * 6, "region": [1] * 6,
-        "survival_time": [1, 2, 3, 4], "survival_event": [1, 1, 1, 1],
-        "survival_group": [0, 1, 0, 1], "lead_times": [1, 2, 3],
+        "data_origin": "simulation",
+        "patient_id": ids.astype(str).tolist(), "label": label.tolist(),
+        "dynamics_score": dynamics.tolist(), "endpoint_score": endpoint.tolist(),
+        "dynamics_call": calls.astype(int).tolist(), "endpoint_call": (endpoint > 0).astype(int).tolist(),
+        "center": [1] * ids.size, "region": [1] * ids.size,
+        "survival_time": rng.permutation(donors + 1).tolist(), "survival_event": [1] * donors.size,
+        "survival_group": (donors % 2).tolist(), "lead_times": rng.uniform(size=donors.size).tolist(),
     }
     path = tmp_path / "records.json"
     path.write_text(json.dumps(data))
     report = assemble(load_cohort(path), bootstrap_draws=100, seed=42)
     assert report.dynamics_auroc_ci_low <= report.dynamics_auroc_ci_high
     assert report.bootstrap_valid_auroc <= 100
-    assert report.dynamics_concordance == pytest.approx(5 / 6)
+    assert report.dynamics_concordance == pytest.approx(np.mean(label == calls))
     assert report == assemble(load_cohort(path), bootstrap_draws=100, seed=42)
+    data["survival_patient_id"] = [str(donors[0])] * donors.size
+    path.write_text(json.dumps(data))
+    with pytest.raises(CohortRecordError, match="each simulated donor once"):
+        load_cohort(path)
+    del data["survival_patient_id"]
     del data["patient_id"]
     path.write_text(json.dumps(data))
     with pytest.raises(CohortRecordError, match="patient_id"):
@@ -65,3 +78,16 @@ def test_records_require_pair_mapping_and_report_cluster_intervals(tmp_path) -> 
     path.write_text(json.dumps(data))
     with pytest.raises(CohortRecordError, match="one key per pair"):
         load_cohort(path)
+
+
+def test_paired_delta_uses_common_donor_resamples() -> None:
+    ids = np.array(["a", "a", "a", "b", "c", "c", "d"])
+    y = np.array([1, 0, 1, 0, 0, 1, 1])
+    a, b = np.random.default_rng(4).uniform(size=(2, len(y)))
+    samples = cluster_bootstrap_indices(ids, 100, 7)
+    deltas = np.array([auroc(a[i], y[i]) - auroc(b[i], y[i]) for i in samples if np.unique(y[i]).size == 2])
+    delta = auroc(a, y) - auroc(b, y)
+    intervals, counts, p = paired_cluster_analysis(y, a, b, a > .5, b > .5, ids, 100, 7)
+    np.testing.assert_allclose(intervals[6], np.quantile(deltas, [.025, .975]))
+    assert counts[6] == len(deltas)
+    assert p == pytest.approx((1 + np.sum(np.abs(deltas - delta) >= abs(delta))) / (len(deltas) + 1))

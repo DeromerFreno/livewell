@@ -1,182 +1,157 @@
 # livewell
 
-A perfused hepatocellular-carcinoma chip behaves like a small aquarium: a living
-load sits inside a water loop whose chemistry drifts, and the only way to keep
-the load on a chosen trajectory is to read the water continuously and adjust the
-pumps. `livewell` is the control software for that loop. It reconstructs the
-hidden remodeling state of the tumour microenvironment from a drifting
-multimodal probe stream and steers perfusion, dissolved oxygen, and drug dosing
-inside hard biological-safety limits, then correlates the resulting dynamics-aware
-readout against documented organoid outcomes.
+`livewell` implements a computational demonstration of a liver tumour-on-chip
+observer and controller. The biological plant, sensors, perfusion, oxygen and
+drug inputs are represented in software. The package does not operate a physical
+chip, collect sensor readings, or establish biological safety or clinical utility.
 
-The package is laid out the way an aquarist keeps a system running:
+The default configuration runs in normalized units. A caller can supply sensor
+calibration in a local experiment configuration and cohort records at analysis time.
 
-| module | role |
+## Modules
+
+| Module | Role |
 | --- | --- |
-| `reef` | the living plant - two-phase remodeling dynamics and the clean output map |
-| `probes` | the in-situ sensor array - detection limits, multi-day drift, per-channel noise |
-| `lens` | the Koopman observable dictionary and the lifted transition/identification |
-| `sounding` | the moving-horizon estimator that reconstructs the latent state |
-| `keeper` | the safety-constrained predictive controller and its hand-rolled QP |
-| `pumps` | actuation, loop closure, and the hard safety set |
-| `survey` | tracking, observability, and the clinical-correlation statistics |
-| `hatchery` | the cohort container and the records loader for the access-controlled cohort |
-| `cycling` | offline identification of the lift and the component-ablation sweep |
-| `gear` | seeds, atomic checkpoints, logging, distributed wiring, configuration |
-| `panel` | the command line |
+| `reef` | simulated remodelling dynamics and output map |
+| `probes` | simulated sensor responses, drift and noise |
+| `lens` | observable dictionary and lifted dynamics |
+| `sounding` | moving-horizon estimator |
+| `keeper` | predictive control and quadratic-program solver |
+| `pumps` | simulated actuation, loop and input constraints |
+| `survey` | tracking and statistical analysis |
+| `hatchery` | caller-supplied simulation-cohort record loader |
+| `cycling` | offline identification and ablation |
+| `panel` | command-line interface |
 
-## Filling the sump (installation)
+## Installation
 
-```
+```sh
 python -m pip install -r requirements.txt
 python -m pip install -e .
 ```
 
-Conda:
+The pinned environment targets Python 3.8, CUDA 11.7 and PyTorch 1.13.1.
+The repository also contains `environment.yml` and a Dockerfile.
 
-```
-conda env create -f environment.yml
-conda activate livewell
-python -m pip install -e .
-```
+## Simulated control
 
-Container:
-
-```
-docker build -t livewell .
-docker run --gpus all livewell steer --config configs/experiment/main.yaml --seed 1
-```
-
-The pinned stack targets Python 3.8 with CUDA 11.7 and PyTorch 1.13.1; the
-versions are fixed to keep the offline identification numerically repeatable.
-
-## Water source (data)
-
-There is no public training set. The matched clinical records that support the
-clinical-correlation analysis are de-identified and subject to data-access terms;
-they are not redistributed here. Only the clinical-correlation step reads them, from your
-access-controlled copy. `datasets.txt` lists the verified reference pages for the
-three commercial cell lines named in the device characterization and records the
-access terms.
-
-This repository ships no cohort data. `panel correlate` reads the de-identified,
-access-controlled cohort records from a file whose path you supply - either as
-`--records PATH` or as `cohort.records` in the experiment configuration - and
-exits non-zero with an explanatory message when none is given. The loader layout
-is documented in `livewell/hatchery/cohort.py`. The required `patient_id` is a
-flat list of nonempty de-identified strings aligned with the pair-level arrays;
-all pairs from one patient must use the same key. It must come from the actual
-access-controlled mapping, not be inferred from row order. The survival arrays
-remain separately patient-level; this key is used for the pair-level bootstrap.
-
-## Running the loop
-
-Identify the lift offline (the heavy run; reduce it only through the
-unit-test smoke profile):
-
-```
-python -m livewell.panel cycle --config configs/experiment/main.yaml --workdir runs
-bash scripts/launch_cycle.sh configs/experiment/main.yaml runs
-```
-
-Steer a chip and compare against open-loop dosing:
-
-```
+```sh
 python -m livewell.panel steer --config configs/experiment/main.yaml --seed 1
-```
-
-To run with the neural lift fitted by `cycle` instead:
-
-```
-python -m livewell.panel steer --config configs/experiment/main.yaml --checkpoint runs/main.pt --seed 1
-```
-
-Only checkpoints generated by the revised `cycle` command contain the final
-ridge fit. Retrain older checkpoints before using them for this path.
-
-The command reports 100 times the mean of `abs(measured - setpoint) / setpoint`
-over the five simulated sensor channels and all control steps. Each reference
-must be positive and away from zero.
-
-To calculate this metric on measured long-form trajectories instead:
-
-```
-python -m scripts.tracking_from_csv /path/to/control_traces.csv
-```
-
-The CSV requires `run_id,arm,t_h,analyte,kind,value,unit`, with analytes IL6,
-VEGF, TGFB1, TEER and O2 and kinds `measured` and `setpoint`. Each run needs
-144 aligned time points at 0.5-hour spacing, matching channel units, and a
-nonzero reference for every channel. The script returns per-run percentages;
-the investigator must establish the records' provenance and pairing before
-aggregating or drawing inferences.
-
-Assemble the organoid clinical-correlation readout:
-
-```
-python -m livewell.panel correlate --config configs/experiment/main.yaml \
-    --records /path/to/cohort_records.json
-```
-
-This step needs the de-identified, access-controlled cohort records, which are
-not distributed with this repository, so the path is yours to supply. The command
-prints AUROC, kappa and concordance point estimates and 95% patient-cluster
-percentile intervals for both readouts, as well as the DeLong test, Cox fit and
-lead-time summary. It draws `cohort.bootstrap` patients with replacement (2000
-by default), includes all of each selected patient's pairs on every draw, and
-uses `--seed` (default 0) for reproducibility. Single-class draws are excluded
-from AUROC intervals; kappa draws whose expected agreement is one are excluded.
-The output reports valid draw counts. The existing DeLong and McNemar tests
-operate at pair level and do not account for patient clustering; they are not
-patient-clustered tests. The Cox and lead-time intervals use their existing
-methods and are not the patient bootstrap described above.
-
-For a pair table with the local data package's `pairs.csv` column names, the
-pair-level statistics and patient-cluster intervals can also be calculated
-directly, without constructing a survival dataset:
-
-```
-python -m scripts.clinical_pairs_from_csv /path/to/pairs.csv --draws 2000 --seed 0
-```
-
-This maps `response_documented` to truth, `model_call` and `response_endpoint`
-to calls, and `readout_dynamics` and `readout_endpoint` to scores; the scores
-are assumed to increase with probability of response. Verify those semantics,
-the de-identified patient keys and data provenance before interpreting results.
-
-Sweep the component ablations:
-
-```
 python -m livewell.panel ablate --config configs/experiment/main.yaml --seed 1
 ```
 
-Export the observable dictionary:
+`steer` uses a five-coordinate affine demonstration by default. To use the
+neural lift, train it offline and pass the resulting checkpoint to the controller.
 
+```sh
+python -m livewell.panel cycle --config configs/experiment/main.yaml --workdir runs
+python -m livewell.panel steer --config configs/experiment/main.yaml --checkpoint runs/main.pt --seed 1
 ```
-python -m livewell.panel export --config configs/experiment/main.yaml --out lift.onnx
+
+The tracking metric averages the absolute deviation from each positive channel
+setpoint as a percentage, across the five simulated channels and control steps.
+The eight zones share the affine output map in the manuscript's model definition.
+For calibrated runs, set `probe.cytokine_scales`, `probe.teer_baseline` and
+`probe.lod` in the experiment YAML. Each cytokine detection limit must use the
+same units as its scale. The default uses unit cytokine and TEER scales, a zero
+floor and zero drift. Oxygen uses the unit conversion in the model definition.
+
+A caller-supplied `probe.retention_profile` is a list of elapsed-day and retained-
+sensitivity pairs. The sensor interpolates from unit sensitivity at baseline,
+holds the last supplied value thereafter and applies the curve to each zone.
+With an empty profile, `probe.drift_per_day` controls a linear sensitivity loss.
+
+The demo identifies its model on separate software-generated characterization
+runs. Inputs vary across those runs and the fitted dynamics are frozen for
+evaluation. The neural dictionary uses two linear layers with eight learned
+outputs, concatenated with the four states. Its ridge penalty is 0.001.
+The default reference is a constant illustrative vector. Supply a CSV with
+one row per step and five normalized setpoints in IL-6, VEGF, TGF-beta1, TEER
+and oxygen order to evaluate a specific trajectory.
+
+```sh
+python -m livewell.panel steer --reference reference.csv --trace paired.npz
 ```
 
-## Power and plumbing budget (compute)
+Both arms start at the same state and receive the same process and sensor
+draws. The archive includes time in hours, setpoints, measured and clean model
+outputs, three commands and cumulative normalized input exposures for both
+arms. Omitting the controller uses the same ramp-limited open-loop schedule.
+Removing fusion suppresses the TGF-beta1 and TEER inputs to estimation in this
+demo. The ablation sweep evaluates the six individual and three joint removals
+with one frozen model. It accepts the same `--checkpoint` option as `steer`.
+The three biological removals use coefficient changes in the simplified plant.
+Use `--set horizon.adapt_noise=false` with the same seed and checkpoint for
+the fixed-noise observer comparison.
 
-The offline identification in `configs/experiment/main.yaml` targets eight
-A100-80GB devices in fp32 with a per-device batch of 4096 and gradient
-accumulation of 4 - an effective batch of 131072. It runs for 4000 epochs at a
-learning rate of 3e-6 with an 8000-step warmup. This is a multi-day run on the
-full hardware; it is not meant to be shortened for reporting. The online
-estimator and controller run on a single CPU at a per-step latency well under
-the hours-scale biology they manage.
+The controller applies the configured uncertainty margins to command bounds
+and the predicted TEER floor. It multiplies the hourly drug slew limit by the
+control-step duration. The CLI reports applied input bounds, ADMM iteration-cap hits, unreachable
+first-step TEER constraints and minimum realized model TEER separately. If the
+first-step guard is unreachable, the simulation applies the admissible command
+that maximizes predicted TEER in the default demonstration.
 
-## Bench checks (tests)
+Calibrated runs can supply an independent `safety.viability_map` with four
+`weights` in state order and an `offset`. The controller applies
+`weights @ predicted_state + offset >= safety.viability_guard` at each
+prediction step. The first command must satisfy both viability and TEER
+when this map is supplied. The manuscript specifies the viability floor
+but omits the map coefficients, so the default demonstration uses TEER alone.
 
+The original trained weights, per-step references, paired run histories and
+experimental calibration records are unavailable in this repository.
+
+## Simulated cohort analysis
+
+The manuscript describes simulated donors, organoid-outcome pairs and assigned
+response labels. The cohort analysis requires an external records file. The
+repository provides the loader and analysis routines.
+
+`correlate` accepts a caller-supplied JSON object that explicitly declares
+`"data_origin": "simulation"`. The field is a provenance declaration by the
+caller, not independent verification. The schema is documented in
+`livewell/hatchery/cohort.py`. The legacy field name `patient_id` represents a
+simulated donor identifier: repeat it for every pair from the same simulated
+donor. The remaining pair-level fields contain assigned labels, scores, calls
+and simulated strata. Supply one survival row per donor after selecting the
+earliest sample under the index therapy. Optional `survival_patient_id` values
+allow the loader to check that every donor appears once. Legacy files without
+these IDs are checked for row count only. Historical provenance is recorded in
+`datasets.txt`.
+
+```sh
+python -m livewell.panel correlate --config configs/experiment/main.yaml \
+    --records /path/to/simulation_records.json --seed 0
 ```
+
+The output contains discrimination and agreement estimates, donor-cluster
+percentile intervals, Cox and log-rank statistics, and pair-level DeLong and
+McNemar statistics. The latter two tests do not adjust for donor clustering.
+This working revision adds the paired AUROC difference to the earlier release
+described in the manuscript. Each of 2,000 default draws samples donors with
+replacement and retains all their labels and both scores. The interval uses the
+2.5th and 97.5th percentiles of valid paired differences. The two-sided test
+counts absolute null-centred differences at least as large as the absolute
+observed difference, with one added to the numerator and denominator. This
+tail convention is explicit here because the original bootstrap output and
+test convention are unavailable. The report includes valid draw counts.
+The Cox model uses Breslow ties, the supplied index-therapy group as its sole
+covariate, and right censoring. Undefined statistics are serialized as null.
+
+The separate CSV utility accepts simulated records only when explicitly marked:
+
+```sh
+python -m scripts.clinical_pairs_from_csv /path/to/simulated_pairs.csv --simulated --draws 2000 --seed 0
+```
+
+Its legacy CSV column names include `patient_id` and `response_documented`;
+for this analysis they must contain simulated donor IDs and assigned labels.
+
+## Tests
+
+```sh
 pytest -q
-ruff check .
-mypy --strict livewell
 ```
 
-The suite covers single-trajectory overfitting of the lift, the observability
-property behind the estimator, optimality of the moving-horizon solve, hard
-feasibility of every controller action, the closed-loop tracking margin, the
-survival and concordance statistics, the lead-time summary, the rejection paths
-of the cohort-records loader, and a two-step smoke of the offline
-identification.
+The tests exercise the numerical implementation and its data checks. Passing
+them does not validate sensor hardware, physical cultures or clinical claims.

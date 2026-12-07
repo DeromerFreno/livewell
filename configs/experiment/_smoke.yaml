@@ -15,7 +15,7 @@ train:
   batch_size: 256
   grad_accum: 1
   world_size: 1
-  lr: 0.01
+  lr: 0.001
   warmup_steps: 0
   weight_decay: 0.0
   grad_clip: 1.0

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import torch
 from cleo.commands.command import Command
 from cleo.helpers import option
 
-from livewell.cycling.ablation import ablation_sweep
+from livewell.cycling.ablation import ablation_sweep, evaluation_plant
 from livewell.cycling.trainer import run_cycle
 from livewell.gear.schema import ExperimentSpec
 from livewell.gear.settings import build_experiment
@@ -62,7 +63,9 @@ class SteerCommand(Command):
         _CONFIG,
         _SET,
         option("seed", None, "Random seed", flag=False, default="1"),
-        option("steps", None, "Loop steps", flag=False, default="144"),
+        option("steps", None, "Loop steps (default: configured duration / time step)", flag=False, default=None),
+        option("reference", None, "CSV of normalized setpoints, five columns, no header", flag=False, default=None),
+        option("trace", None, "Write paired simulation trajectories to NPZ", flag=False, default=None),
         option("resistance", None, "Phenotype resistance", flag=False, default="0.6"),
         option("checkpoint", None, "Ridge-identified neural lift from cycle", flag=False, default=None),
     ]
@@ -81,33 +84,51 @@ class SteerCommand(Command):
                 plant, spec.safety, float(str(self.option("resistance"))), np.random.default_rng(0)
             )
             self.line("model=affine demonstration (5 lifted coordinates); pass --checkpoint for neural lift")
-        loop = ClosedLoop(spec, plant, sensors, model, ablations=frozenset(spec.ablate))
+        removals = frozenset(spec.ablate)
+        plant = Plant(evaluation_plant(spec.plant, removals))
+        loop = ClosedLoop(spec, plant, sensors, model, ablations=removals)
         report = loop.evaluate(
             resistance=float(str(self.option("resistance"))),
             seed=int(str(self.option("seed"))),
-            steps=int(str(self.option("steps"))),
+            steps=int(str(self.option("steps"))) if self.option("steps") is not None else None,
+            reference=np.loadtxt(str(self.option("reference")), delimiter=",", ndmin=2)
+            if self.option("reference") else None,
         )
+        if self.option("trace"):
+            with Path(str(self.option("trace"))).open("wb") as output:
+                np.savez_compressed(
+                    output, reference=report.reference,
+                    time_h=(np.arange(len(report.reference)) + 1) * plant.dt,
+                    open_measured=report.open_arm.measured, closed_measured=report.closed_arm.measured,
+                    open_model_output=report.open_arm.model_outputs, closed_model_output=report.closed_arm.model_outputs,
+                    open_inputs=report.open_arm.inputs, closed_inputs=report.closed_arm.inputs,
+                    open_exposure=np.cumsum(report.open_arm.inputs, axis=0) * plant.dt,
+                    closed_exposure=np.cumsum(report.closed_arm.inputs, axis=0) * plant.dt,
+                )
         self.line(
             f"open_track={report.open_track:.2f} closed_track={report.closed_track:.2f} "
-            f"reduction={report.reduction:.3f} feasible={report.feasible}"
+            f"reduction={report.reduction:.3f} input_bounds_met={report.feasible} "
+            f"admm_cap_steps={report.closed_arm.cap_steps} "
+            f"unreachable_teer_steps={report.closed_arm.unreachable_teer_steps} "
+            f"min_model_teer={report.closed_arm.model_outputs[:, 3].min():.3f}"
         )
         return 0
 
 
 class CorrelateCommand(Command):
     name = "correlate"
-    description = "Assemble the organoid clinical-correlation readout"
+    description = "Analyze assigned labels in a simulated organoid cohort"
     options = [
         _CONFIG,
         _SET,
         option(
             "records",
             None,
-            "Path to the de-identified cohort records file",
+            "Path to simulated cohort records JSON",
             flag=False,
             default=None,
         ),
-        option("seed", None, "Patient bootstrap random seed", flag=False, default="0"),
+        option("seed", None, "Simulated donor bootstrap random seed", flag=False, default="0"),
     ]
 
     def handle(self) -> int:
@@ -115,21 +136,22 @@ class CorrelateCommand(Command):
         configured = self.option("records") or spec.cohort.records
         if configured is None:
             self.line_error(
-                "no cohort records configured: pass --records PATH. The cohort is "
-                "access-controlled and is not distributed with this repository."
+                "no simulated cohort records configured: pass --records PATH. "
+                "Records are not distributed with this repository."
             )
             return 1
         path = Path(str(configured))
         if not path.is_file():
             self.line_error(
-                f"cohort records not found: {path}. The cohort is access-controlled "
-                "and is not distributed with this repository."
+                f"simulated cohort records not found: {path}. "
+                "Records are not distributed with this repository."
             )
             return 1
         report = assemble(
             load_cohort(path), bootstrap_draws=spec.cohort.bootstrap, seed=int(str(self.option("seed")))
         )
-        self.line(json.dumps(report.as_dict(), indent=2, sort_keys=True))
+        self.line(json.dumps({"data_origin": "simulation", "metrics": report.as_dict()}, indent=2,
+                             sort_keys=True, allow_nan=False))
         return 0
 
 
@@ -140,12 +162,17 @@ class AblateCommand(Command):
         _CONFIG,
         _SET,
         option("seed", None, "Random seed", flag=False, default="1"),
-        option("steps", None, "Loop steps", flag=False, default="144"),
+        option("steps", None, "Loop steps", flag=False, default=None),
+        option("checkpoint", None, "Frozen nominal neural lift from cycle", flag=False, default=None),
     ]
 
     def handle(self) -> int:
         spec = _resolve(self)
-        rows = ablation_sweep(spec, int(str(self.option("seed"))), int(str(self.option("steps"))))
+        plant = Plant(spec.plant)
+        path = self.option("checkpoint")
+        model = CheckpointModel(spec, plant, Path(str(path))) if path else None
+        steps = int(str(self.option("steps"))) if self.option("steps") is not None else plant.horizon_steps()
+        rows = ablation_sweep(spec, int(str(self.option("seed"))), steps, model)
         for row in rows:
             self.line(f"{row.name:18s} track={row.track_error:6.2f} reduction={row.reduction:.3f}")
         return 0
@@ -164,11 +191,9 @@ class ExportCommand(Command):
     def handle(self) -> int:
         spec = _resolve(self)
         plant = Plant(spec.plant)
-        model = KoopmanModel(spec.lift, spec.plant, plant.output_matrix)
         ckpt = self.option("checkpoint")
-        if ckpt is not None:
-            state = torch.load(str(ckpt), map_location="cpu")
-            model.load_state_dict(state["state"])
+        model = (CheckpointModel(spec, plant, Path(str(ckpt))).model if ckpt
+                 else KoopmanModel(spec.lift, spec.plant, plant.output_matrix))
         model.eval()
         dummy = torch.zeros(1, spec.plant.n_state)
         torch.onnx.export(
@@ -178,7 +203,7 @@ class ExportCommand(Command):
             input_names=["state"],
             output_names=["observable"],
             dynamic_axes={"state": {0: "batch"}, "observable": {0: "batch"}},
-            dynamo=False,
+            **({"dynamo": False} if "dynamo" in inspect.signature(torch.onnx.export).parameters else {}),
         )
         self.line(f"wrote {self.option('out')}")
         return 0

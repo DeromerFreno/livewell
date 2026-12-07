@@ -36,6 +36,7 @@ class TrackingTube:
 
 
 def tracking_tube(transition: Array, control: Array, readout: Array) -> TrackingTube:
+    """Illustrative gains only; these do not certify closed-loop stability or tracking."""
     eig = np.abs(np.linalg.eigvals(transition))
     rho = float(np.max(eig))
     contraction = max(1.0 - rho, 1.0e-3)

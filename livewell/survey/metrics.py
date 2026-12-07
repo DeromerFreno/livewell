@@ -54,12 +54,11 @@ def delong_test(scores_a: Array, scores_b: Array, labels: IntArray) -> tuple[flo
     auc_b, b01, b10 = _delong_components(scores_b, labels)
     m = a01.size
     n = a10.size
-    cov01 = np.cov(np.vstack([a01, b01]))
-    cov10 = np.cov(np.vstack([a10, b10]))
-    cov = cov01 / m + cov10 / n
-    var = cov[0, 0] + cov[1, 1] - 2.0 * cov[0, 1]
+    if min(m, n) < 2:
+        return auc_a, auc_b, float("nan")
+    var = np.var(a01 - b01, ddof=1) / m + np.var(a10 - b10, ddof=1) / n
     if var <= 0.0:
-        return auc_a, auc_b, 1.0
+        return auc_a, auc_b, 1.0 if auc_a == auc_b else float("nan")
     z = (auc_a - auc_b) / np.sqrt(var)
     p = 2.0 * stats.norm.sf(abs(z))
     return auc_a, auc_b, float(p)

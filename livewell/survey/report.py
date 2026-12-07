@@ -50,15 +50,19 @@ class ClinicalReport:
     bootstrap_valid_auroc: int
     bootstrap_valid_dynamics_kappa: int
     bootstrap_valid_endpoint_kappa: int
+    paired_auroc_delta: float
+    paired_auroc_delta_ci_low: float
+    paired_auroc_delta_ci_high: float
+    paired_auroc_delta_p: float
 
-    def as_dict(self) -> dict[str, float]:
-        return {k: float(v) for k, v in asdict(self).items()}
+    def as_dict(self) -> dict[str, float | int | None]:
+        return {k: v if np.isfinite(v) else None for k, v in asdict(self).items()}
 
 
 def assemble(cohort: Cohort, bootstrap_draws: int = 2000, seed: int = 0) -> ClinicalReport:
     label = cohort.label
     if np.unique(label).size != 2:
-        raise ValueError("clinical analysis requires both response classes")
+        raise ValueError("cohort analysis requires both response classes")
     dyn_auc, end_auc, delong_p = delong_test(cohort.dynamics_score, cohort.endpoint_score, label)
     dyn_kappa = cohen_kappa(cohort.dynamics_call, label)
     end_kappa = cohen_kappa(cohort.endpoint_call, label)
@@ -72,8 +76,8 @@ def assemble(cohort: Cohort, bootstrap_draws: int = 2000, seed: int = 0) -> Clin
     b = int(np.sum(discord & (cohort.dynamics_call == label)))
     c = int(np.sum(discord & (cohort.endpoint_call == label)))
     mc_p, mc_or = mcnemar(b, c)
-    lead = summarize_lead_time(cohort.lead_times)
-    intervals, counts = pair_cluster_intervals(
+    lead = summarize_lead_time(cohort.lead_times, draws=bootstrap_draws, seed=seed)
+    intervals, counts, delta_p = paired_cluster_analysis(
         label, cohort.dynamics_score, cohort.endpoint_score, cohort.dynamics_call,
         cohort.endpoint_call, cohort.patient_id, bootstrap_draws, seed,
     )
@@ -115,6 +119,10 @@ def assemble(cohort: Cohort, bootstrap_draws: int = 2000, seed: int = 0) -> Clin
         bootstrap_valid_auroc=counts[0],
         bootstrap_valid_dynamics_kappa=counts[2],
         bootstrap_valid_endpoint_kappa=counts[3],
+        paired_auroc_delta=dyn_auc - end_auc,
+        paired_auroc_delta_ci_low=float(intervals[6][0]),
+        paired_auroc_delta_ci_high=float(intervals[6][1]),
+        paired_auroc_delta_p=delta_p,
     )
 
 
@@ -123,19 +131,32 @@ def pair_cluster_intervals(
     dynamics_call: np.ndarray, endpoint_call: np.ndarray, patient_id: np.ndarray,
     draws: int = 2000, seed: int = 0,
 ) -> tuple[list[np.ndarray], list[int]]:
-    """Patient-cluster percentile intervals for pair-level discrimination and agreement."""
+    """Donor-cluster percentile intervals for pair-level discrimination and agreement."""
+    intervals, counts, _ = paired_cluster_analysis(
+        label, dynamics_score, endpoint_score, dynamics_call, endpoint_call, patient_id, draws, seed,
+    )
+    return intervals[:6], counts[:6]
+
+
+def paired_cluster_analysis(
+    label: np.ndarray, dynamics_score: np.ndarray, endpoint_score: np.ndarray,
+    dynamics_call: np.ndarray, endpoint_call: np.ndarray, patient_id: np.ndarray,
+    draws: int = 2000, seed: int = 0,
+) -> tuple[list[np.ndarray], list[int], float]:
+    """Paired percentile intervals and a two-sided, null-centred AUROC-difference test."""
     if np.unique(label).size != 2 or not np.all(np.isin(label, [0, 1])):
-        raise ValueError("clinical analysis requires both binary response classes")
+        raise ValueError("cohort analysis requires both binary response classes")
     if any(len(x) != len(label) for x in
            (dynamics_score, endpoint_score, dynamics_call, endpoint_call, patient_id)):
         raise ValueError("pair-level columns must have the same length")
-    values: list[list[float]] = [[] for _ in range(6)]
+    values: list[list[float]] = [[] for _ in range(7)]
     for idx in cluster_bootstrap_indices(patient_id, draws, seed):
         y = label[idx]
         dc, ec = dynamics_call[idx], endpoint_call[idx]
         if np.unique(y).size == 2:
             values[0].append(auroc(dynamics_score[idx], y))
             values[1].append(auroc(endpoint_score[idx], y))
+            values[6].append(values[0][-1] - values[1][-1])
         # Kappa is undefined when both observed and predicted labels are constant and equal.
         for dest, call in ((2, dc), (3, ec)):
             if not (np.unique(y).size == 1 and np.all(call == y[0])):
@@ -145,4 +166,7 @@ def pair_cluster_intervals(
     if any(not v for v in values):
         raise ValueError("no valid patient bootstrap replicates for at least one statistic")
     intervals = [np.quantile(v, [0.025, 0.975]) for v in values]
-    return intervals, [len(v) for v in values]
+    observed = auroc(dynamics_score, label) - auroc(endpoint_score, label)
+    differences = np.asarray(values[6])
+    extreme = np.count_nonzero(np.abs(differences - observed) >= abs(observed))
+    return intervals, [len(v) for v in values], float((1 + extreme) / (1 + len(differences)))

@@ -19,32 +19,30 @@ def main() -> None:
     parser.add_argument("csv", type=Path)
     parser.add_argument("--steps", type=int, default=144)
     args = parser.parse_args()
-    rows: dict[str, dict[tuple[float, str, str], float]] = defaultdict(dict)
+    rows: dict[tuple[str, str], dict[tuple[float, str, str], float]] = defaultdict(dict)
     units: dict[tuple[str, str], str] = {}
-    arms: dict[str, str] = {}
     with args.csv.open(newline="", encoding="utf-8-sig") as stream:
         for row in csv.DictReader(stream):
             run = row["run_id"]
             arm = row["arm"]
-            if run in arms and arms[run] != arm:
-                raise ValueError(f"inconsistent arm for {run}")
-            arms[run] = arm
+            if not run.strip() or not arm.strip():
+                raise ValueError("run_id and arm are required")
             key = (float(row["t_h"]), row["analyte"], row["kind"])
             if not np.isfinite(key[0]):
                 raise ValueError(f"non-finite time in {run}")
             if key[1] not in CHANNELS or key[2] not in ("measured", "setpoint"):
                 raise ValueError(f"unexpected channel or kind in {run}: {key}")
-            if key in rows[run]:
+            if key in rows[run, arm]:
                 raise ValueError(f"duplicate record in {run}: {key}")
             unit_key = (run, key[1])
             if not row["unit"] or (unit_key in units and units[unit_key] != row["unit"]):
                 raise ValueError(f"inconsistent or missing unit for {run}, {key[1]}")
             units[unit_key] = row["unit"]
-            rows[run][key] = float(row["value"])
+            rows[run, arm][key] = float(row["value"])
     if not rows:
         raise ValueError("no records")
     result = []
-    for run, records in sorted(rows.items()):
+    for (run, arm), records in sorted(rows.items()):
         times = sorted({key[0] for key in records})
         if len(times) != args.steps:
             raise ValueError(f"{run}: expected {args.steps} time points, got {len(times)}")
@@ -56,7 +54,7 @@ def main() -> None:
         except KeyError as exc:
             raise ValueError(f"{run}: missing measurement or setpoint {exc}") from exc
         result.append(
-            {"run_id": run, "arm": arms[run], "tracking_error_pct": tracking_error(measured, setpoints)}
+            {"run_id": run, "arm": arm, "tracking_error_pct": tracking_error(measured, setpoints)}
         )
     print(json.dumps(result, indent=2))
 

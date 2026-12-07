@@ -6,6 +6,8 @@ import numpy as np
 import numpy.typing as npt
 from scipy import stats
 
+from livewell.survey.inference import bootstrap_ci
+
 Array = npt.NDArray[np.float64]
 
 
@@ -18,16 +20,14 @@ class LeadTimeSummary:
     p_value: float
 
 
-def summarize_lead_time(values: Array, level: float = 0.95) -> LeadTimeSummary:
-    n = values.size
+def summarize_lead_time(values: Array, level: float = 0.95, draws: int = 2000, seed: int = 0) -> LeadTimeSummary:
     mean = float(np.mean(values))
-    sem = float(stats.sem(values)) if n > 1 else 0.0
-    half = sem * float(stats.t.ppf(0.5 + level / 2.0, df=max(n - 1, 1)))
+    low, high = bootstrap_ci(np.mean, values, draws, seed, level)
     result = stats.ttest_1samp(values, 0.0)
     return LeadTimeSummary(
         mean=mean,
-        ci_low=mean - half,
-        ci_high=mean + half,
+        ci_low=low,
+        ci_high=high,
         t_stat=float(result.statistic),
         p_value=float(result.pvalue),
     )

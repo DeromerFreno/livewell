@@ -12,17 +12,10 @@ plant:
   drug_efficacy: 0.6
   process_noise: 0.01
 probe:
-  lod: [0.41, 3.8, 18.6]
-  teer_baseline: 842.0
-  teer_resolution: 11.0
-  oxygen_resolution: 0.06
-  drift_per_day: 0.013428571428571429 # 9.4% mean sensitivity loss over seven days
+  # Physical scales, detection limits and drift calibration can be supplied by the caller.
   measurement_noise: 0.02
   zone_count: 8
 cohort:
-  # Path to the de-identified, access-controlled cohort records used by
-  # `panel correlate`. The records are NOT distributed with this repository
-  # (see README.md and datasets.txt); set this to your access-controlled copy,
-  # or pass --records at run time.
+  # Caller-supplied simulation cohort JSON; see README.md for its schema.
   records: null
   bootstrap: 2000
